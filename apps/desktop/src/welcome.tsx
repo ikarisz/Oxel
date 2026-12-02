@@ -1,5 +1,5 @@
 import { composite, decodePxl, newId, parseHex, range, type Sprite } from "@oxel/core";
-import { ArrowUp, FileClock, FolderOpen, PersonStanding } from "lucide-react";
+import { ArrowUp, FileClock, FolderOpen, KeyRound, Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { agent } from "./agent";
 import { imageToCanvas } from "./canvas-view";
@@ -25,6 +25,12 @@ const PRESETS: [number, number, string][] = [
   [128, 128, "Scene"],
 ];
 
+const QUICK_PROMPTS = [
+  "32×32 fire slime, 4-frame idle",
+  "16×16 health potion, glass shine",
+  "48×48 knight idle, 4 frames",
+];
+
 /** Lyra running, from the bundled demo — the screen's one moment of color. */
 function Showcase() {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -38,7 +44,7 @@ function Showcase() {
     const t = sprite.tags.find((x) => x.name === "run");
     const idx = t ? range(t.from, t.to, "forward") : [0];
     const imgs = idx.map((i) => imageToCanvas(composite(sprite, sprite.frames[i]!.id, { includeNonExportable: false })));
-    const scale = 5;
+    const scale = 4;
     c.width = sprite.width * scale;
     c.height = sprite.height * scale;
     const g = c.getContext("2d")!;
@@ -58,11 +64,16 @@ function Showcase() {
   }, [sprite]);
   return (
     <figure className="showcase" style={{ margin: 0 }}>
-      <div className="stagebox"><canvas ref={ref} /></div>
+      <div className="stagebox">
+        <div className="ground" />
+        <canvas ref={ref} style={{ position: "relative" }} />
+      </div>
       <figcaption className="cap">
-        <span>Lyra, elf ranger</span>
-        <span className="mono">48×48 · run · 8 frames</span>
-        <button className="btn sm" onClick={() => void openDemo()}>Open</button>
+        <div>
+          <div style={{ fontWeight: 500 }}>Lyra, elf ranger</div>
+          <div className="mono">48×48 · run · 8 frames</div>
+        </div>
+        <button className="btn sm" onClick={() => void openDemo()}>Open demo</button>
       </figcaption>
     </figure>
   );
@@ -71,7 +82,13 @@ function Showcase() {
 export function Welcome() {
   const { hasKey, set } = useStore();
   const [text, setText] = useState("");
+  const [mode, setMode] = useState<"indexed" | "rgba">("indexed");
+  const [customOpen, setCustomOpen] = useState(false);
+  const [cw, setCw] = useState(32);
+  const [ch, setCh] = useState(32);
   const recent = recentFiles();
+  const askRef = useRef<HTMLTextAreaElement>(null);
+
   const ask = () => {
     const t = text.trim();
     if (!t) return;
@@ -79,42 +96,105 @@ export function Welcome() {
     newDocument();
     void agent.prompt(t, {});
   };
+
+  const createCustom = () => {
+    const w = Math.max(1, Math.min(512, Math.round(cw) || 32));
+    const h = Math.max(1, Math.min(512, Math.round(ch) || 32));
+    void createSprite(w, h, mode);
+  };
+
   return (
     <main className="welcome">
       <div className="welcome-inner">
-        <div>
-          <h1>Sprites and animation for 2D games, drawn by you and Claude</h1>
-          <p className="sub">Draw pixel by pixel with layers, palettes and a timeline, or describe what you need and watch Claude draw, shade and animate it on the same canvas.</p>
+        <div className="welcome-main">
+          <div>
+            <h1>Sprites &amp; animation, drawn with Claude</h1>
+            <p className="sub">Draw pixel by pixel with layers, palettes and a timeline, or describe a sprite and watch Claude build it on the same canvas.</p>
+          </div>
+
           <div className="ask">
-            <textarea value={text} placeholder="A 32×32 fire slime with a 4-frame idle, warm palette" onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }} />
-            <div className="row">
-              <span className="mono muted" style={{ fontSize: 12 }}>Claude Opus 5.5 · your API key</span>
+            <textarea
+              ref={askRef}
+              value={text}
+              placeholder="Describe a sprite — e.g. A 32×32 fire slime with a 4-frame idle, warm palette"
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }}
+            />
+            <div className="prompt-chips">
+              {QUICK_PROMPTS.map((q) => (
+                <button key={q} className="chip" onClick={() => { setText(q); askRef.current?.focus(); }}>{q}</button>
+              ))}
+            </div>
+            <div className="row" style={{ marginTop: 8 }}>
+              <button className="key-pill" onClick={() => set({ settingsOpen: true })} title="Configure API key and MCP">
+                <KeyRound size={12} strokeWidth={1.5} />
+                <span className="mono">{hasKey || !native ? "Claude Opus 5.5 · ready" : "Set Anthropic API key"}</span>
+              </button>
               <button className="btn accent" disabled={!text.trim()} onClick={ask}><ArrowUp size={16} strokeWidth={1.5} /> Draw</button>
             </div>
           </div>
 
-          <div className="section-label">New sprite</div>
-          <div className="presets">
-            {PRESETS.map(([w, h, hint]) => (
-              <button key={w} className="preset" onClick={() => void createSprite(w, h)}>
-                <span className="mono">{w}×{h}</span>
-                <small>{hint}</small>
+          <div>
+            <div className="section-head">
+              <span className="section-label">New canvas</span>
+              <div className="seg" role="group" aria-label="Color mode">
+                <button className={mode === "indexed" ? "on" : ""} onClick={() => setMode("indexed")}>Indexed</button>
+                <button className={mode === "rgba" ? "on" : ""} onClick={() => setMode("rgba")}>RGBA</button>
+              </div>
+            </div>
+            <div className="presets">
+              {PRESETS.map(([w, h, hint]) => (
+                <button key={w} className="preset" onClick={() => void createSprite(w, h, mode)}>
+                  <span className="mono">{w}×{h}</span>
+                  <small>{hint}</small>
+                </button>
+              ))}
+              <button className={`preset${customOpen ? " on" : ""}`} onClick={() => setCustomOpen((v) => !v)}>
+                <span className="mono" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><Plus size={14} strokeWidth={1.5} />Custom</span>
+                <small>Any size</small>
               </button>
-            ))}
-          </div>
-
-          <div className="section-label">Open</div>
-          <div className="list">
-            <button onClick={() => void openDialog()} disabled={!native}><FolderOpen size={16} strokeWidth={1.5} /><span>Open file</span><span className="kbd">{mod}O</span></button>
-            <button onClick={() => void openDemo()}><PersonStanding size={16} strokeWidth={1.5} /><span>Example: Lyra run cycle</span><span className="path">lyra.pxl</span></button>
-            {recent.map((p) => (
-              <button key={p} onClick={() => void openPath(p).catch(() => set({ status: `Could not open ${basename(p)}` }))}>
-                <FileClock size={16} strokeWidth={1.5} /><span>{basename(p).replace(/\.pxl$/i, "")}</span><span className="path">{p}</span>
-              </button>
-            ))}
+            </div>
+            {customOpen && (
+              <div className="custom-bar">
+                <span className="muted" style={{ fontSize: 12 }}>Size</span>
+                <input className="field num" type="number" min={1} max={512} value={cw} onChange={(e) => setCw(Number(e.target.value))} aria-label="Width" />
+                <span className="muted">×</span>
+                <input className="field num" type="number" min={1} max={512} value={ch} onChange={(e) => setCh(Number(e.target.value))} aria-label="Height" />
+                <span className="muted mono" style={{ fontSize: 11 }}>px</span>
+                <span className="grow" />
+                <button className="btn sm primary" onClick={createCustom}>Create</button>
+              </div>
+            )}
           </div>
         </div>
-        <Showcase />
+
+        <aside className="welcome-side">
+          <Showcase />
+          <div className="open-card">
+            <div className="section-head" style={{ marginBottom: 8 }}>
+              <span className="section-label">Open</span>
+              <span className="muted" style={{ fontSize: 11 }}>or drop .pxl anywhere</span>
+            </div>
+            <div className="list">
+              <button onClick={() => void openDialog()} disabled={!native}>
+                <FolderOpen size={15} strokeWidth={1.5} />
+                <span>Open file…</span>
+                <span className="kbd">{mod}O</span>
+              </button>
+              {recent.length === 0 ? (
+                <div className="empty-recent">No recent files yet</div>
+              ) : (
+                recent.map((p) => (
+                  <button key={p} onClick={() => void openPath(p).catch(() => set({ status: `Could not open ${basename(p)}` }))}>
+                    <FileClock size={15} strokeWidth={1.5} />
+                    <span className="rtitle">{basename(p).replace(/\.pxl$/i, "")}</span>
+                    <span className="path">{p}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </aside>
       </div>
     </main>
   );

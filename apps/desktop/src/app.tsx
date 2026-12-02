@@ -178,7 +178,7 @@ export function App() {
         )}
         <span className="grow" />
         {st.agent.status === "running" && <span style={{ color: "var(--accent)" }}>Claude is drawing</span>}
-        <span className={`live${native ? " on" : ""}`} title="Local MCP server"><i />MCP {native ? "ready" : "off"}</span>
+        <button className={`live${native ? " on" : ""}`} title="Local MCP server — click to configure" onClick={() => set({ settingsOpen: true })}><i />MCP {native ? "ready" : "off"}</button>
       </footer>
 
       {settingsOpen && <Settings />}

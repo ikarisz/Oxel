@@ -29,7 +29,13 @@
 - Direction (unslop): Product = local pixel-art/sprite workstation ที่คนกับ Claude วาดร่วมกัน · Character = exact, calm, workmanlike · World = โต๊ะทำงาน pixel artist/เครื่องมือวัดละเอียด · Moments = canvas + live animation preview · **Signature = ตัวเลขพิกัด mono `x 12 y 30`** (ใช้ทั้ง cursor คนและ AI, status bar)
 - ไอคอนแอปทุกขนาดสร้างแล้วด้วย `pnpm tauri icon` → `apps/desktop/src-tauri/icons/`
 
-## สถานะไฟล์ apps/desktop
+## สถานะล่าสุด (อัปเดตท้ายรอบ)
+- UI ครบทุกไฟล์ใน apps/desktop/src แล้ว (welcome, canvas, panels, preview, claude-panel, settings, app, main)
+- ผ่าน: typecheck ทุก package, pnpm test 188, cargo test 4, vite build; รัน `pnpm app` บน Windows จริง + ทดสอบ MCP HTTP/stdio สำเร็จ
+- Push แล้ว: https://github.com/ikarisz/Oxel (branch main, commit แรก), ตั้ง description + 18 topics แล้ว, tag v0.1.0 → workflow Release (tauri-action) — ตรวจผลใน Actions/Releases
+- เหลือ: ทดสอบ Claude agent ในแอปด้วย API key จริง, ตรวจ build macOS จาก CI, code signing, ฟีเจอร์ editor ขั้นสูง (selection/transform, symmetry)
+
+## สถานะไฟล์ apps/desktop (บันทึกระหว่างทำ)
 เสร็จแล้ว:
 - `src-tauri/`: `Cargo.toml`, `build.rs`, `tauri.conf.json` (identifier `dev.oxel.app`, titleBarStyle Overlay, CSP), `capabilities/default.json`, `src/{main,lib,config,files,secrets,claude,mcp}.rs` (มี unit tests ใน files/claude/mcp) — **`cargo build` รอบแรกกำลังรัน / ยังไม่ได้ยืนยันว่าคอมไพล์ผ่าน**
 - `package.json`, `vite.config.ts` (port 1420), `tsconfig.json`, `index.html`, `public/{oxel-mark.svg,lyra.pxl}`, `dist/index.html` (placeholder)
