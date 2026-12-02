@@ -1,6 +1,7 @@
 import type { Document } from "@oxel/core";
 import type { AgentEvent } from "@oxel/protocol";
 import { create } from "zustand";
+import { detectModels, keyInfo, type DetectedModel, type Provider } from "./native";
 import { Session, type SessionEvents } from "./session";
 
 export type ToolName = "pencil" | "eraser" | "line" | "rect" | "ellipse" | "fill" | "picker" | "hand";
@@ -41,10 +42,17 @@ interface State {
   agentCursor: [number, number] | null;
   claudeOpen: boolean;
   settingsOpen: boolean;
+  byokOpen: boolean;
   hasKey: boolean;
+  provider: Provider | null;
+  model: string;
+  models: DetectedModel[];
+  detectingModels: boolean;
   mcpClients: number;
   agent: AgentView;
   set(p: Partial<State>): void;
+  setModel(model: string): void;
+  refreshKeyAndModels(): Promise<void>;
   open(doc?: Document, path?: string | null): Session;
   close(): void;
   agentEvent(ev: AgentEvent): void;
@@ -84,10 +92,37 @@ export const useStore = create<State>((set, get) => {
     agentCursor: null,
     claudeOpen: true,
     settingsOpen: false,
+    byokOpen: false,
     hasKey: false,
+    provider: null,
+    model: localStorage.getItem("oxel.model") || "claude-opus-5-5",
+    models: [],
+    detectingModels: false,
     mcpClients: 0,
     agent: idleAgent(),
     set: (p) => set(p),
+    setModel(model) {
+      localStorage.setItem("oxel.model", model);
+      set({ model });
+    },
+    async refreshKeyAndModels() {
+      const info = await keyInfo();
+      set({ hasKey: info.hasKey, provider: info.provider });
+      if (!info.hasKey) {
+        set({ models: [], detectingModels: false });
+        return;
+      }
+      set({ detectingModels: true });
+      try {
+        const models = await detectModels();
+        const cur = get().model;
+        const next = models.some((m) => m.id === cur) ? cur : (models[0]?.id ?? cur);
+        if (next !== cur) localStorage.setItem("oxel.model", next);
+        set({ models, model: next, detectingModels: false });
+      } catch {
+        set({ detectingModels: false });
+      }
+    },
     open(doc, path = null) {
       const session = new Session(events, doc, path);
       const s = session.doc.sprite;

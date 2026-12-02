@@ -28,7 +28,7 @@ const SUGGESTIONS = [
 ];
 
 export function ClaudePanel() {
-  const { session, agent: view, layerId, frame, hasKey, set } = useStore();
+  const { session, agent: view, layerId, frame, hasKey, model, set } = useStore();
   const [text, setText] = useState("");
   const [refs, setRefs] = useState<{ id: string; name: string; url: string }[]>([]);
   const log = useRef<HTMLDivElement>(null);
@@ -67,8 +67,10 @@ export function ClaudePanel() {
   return (
     <aside className="claude" aria-label="Claude">
       <header>
-        <h3>Claude</h3>
-        <span className="mono muted" style={{ fontSize: 12 }}>{view.cost ? `$${view.cost.toFixed(2)}` : "Opus 5.5"}</span>
+        <h3>AI Agent</h3>
+        <button className="btn sm ghost mono" style={{ fontSize: 11, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }} onClick={() => set({ byokOpen: true })} title="Switch model or BYOK key">
+          {view.cost ? `$${view.cost.toFixed(2)} · ` : ""}{model}
+        </button>
         <span className="grow" />
         {running && <button className="btn sm" onClick={() => agent.stop()}><Square {...I} size={12} /> Stop</button>}
         {!running && view.startDepth !== null && session && (

@@ -1,10 +1,11 @@
-import { composite, decodePxl, newId, parseHex, range, type Sprite } from "@oxel/core";
-import { ArrowUp, FileClock, FolderOpen, KeyRound, Plus } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { composite, decodePxl, newId, parseHex, range, type Image, type Sprite } from "@oxel/core";
+import { ArrowUp, Check, ChevronDown, Copy, FileClock, FolderOpen, ImagePlus, KeyRound, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import { agent } from "./agent";
 import { imageToCanvas } from "./canvas-view";
+import { loadReference } from "./claude-panel";
 import { newDocument, openDemo, openDialog, openPath, recentFiles } from "./files";
-import { basename, mod, native } from "./native";
+import { basename, mcpInfo, mod, native, type McpInfo } from "./native";
 import { useStore } from "./store";
 
 export const DEFAULT_PALETTE = ["#14101e", "#3b2f4a", "#6b5a7a", "#a49ab0", "#f2eee6", "#7a2f3a", "#c8503c", "#f0a050", "#f5d76e", "#3c7a3c", "#7ec850", "#2c4a7a", "#4c8ac8", "#8cd0e8", "#8a5a3c", "#d8a07a"];
@@ -30,6 +31,121 @@ const QUICK_PROMPTS = [
   "16×16 health potion, glass shine",
   "48×48 knight idle, 4 frames",
 ];
+
+type AgentApp = "antigravity" | "chatgpt" | "claude";
+
+const AGENT_META: Record<AgentApp, { name: string; hint: string }> = {
+  antigravity: { name: "Antigravity", hint: "Connects via mcp_config.json (stdio or HTTP)" },
+  chatgpt: { name: "ChatGPT / Codex", hint: "Connects via Codex CLI (stdio) or Connector (HTTPS)" },
+  claude: { name: "Claude Code", hint: "Connects via claude mcp add --transport http" },
+};
+
+function AntigravityIcon() {
+  return <img src="https://cdn.jsdelivr.net/gh/selfhst/icons/webp/google-antigravity.webp" width={14} height={14} alt="" style={{ borderRadius: 3, display: "block" }} />;
+}
+
+function ChatGptIcon() {
+  return <img src="https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/webp/chatgpt.webp" width={14} height={14} alt="" style={{ borderRadius: 3, display: "block" }} />;
+}
+
+function ClaudeIcon() {
+  return <img src="https://cdn.jsdelivr.net/gh/selfhst/icons/webp/claude.webp" width={14} height={14} alt="" style={{ borderRadius: 3, display: "block" }} />;
+}
+
+function buildAgentPrompt(app: AgentApp, info: McpInfo | null, task: string, refNames: string[]) {
+  const url = info?.url ?? "http://127.0.0.1:7428/mcp";
+  const token = info?.token ?? "<your-oxel-token>";
+  const exe = info?.exe || "oxel";
+  const port = info ? new URL(info.url).port : "7428";
+  const stdioJson = JSON.stringify({ mcpServers: { oxel: { command: exe, args: ["mcp"] } } }, null, 2);
+
+  let setup = "";
+  if (app === "claude") {
+    setup = `Run this command to connect Oxel MCP:\nclaude mcp add --transport http oxel ${url} --header "Authorization: Bearer ${token}"`;
+  } else if (app === "antigravity") {
+    setup = `Add Oxel to ~/.gemini/antigravity/mcp_config.json and reload MCP:\n${stdioJson}`;
+  } else {
+    setup = `Connect Oxel MCP:\n- Codex CLI: codex mcp add oxel -- "${exe}" mcp\n- ChatGPT Connector: expose ${url} via HTTPS (cloudflared tunnel --url http://127.0.0.1:${port}) with Bearer ${token}`;
+  }
+
+  const reqs = "Use a model with vision, 1M+ context, code, and tool calling (recommended: Claude Opus 5.5, Astra 6, or Hydrogen).";
+  const refLine = refNames.length ? `\nAttached references in Oxel: ${refNames.join(", ")} (inspect with list_references / pixelize_reference).` : "";
+  const taskLine = task.trim()
+    ? `\n\nThen complete this sprite task in Oxel:\n"${task.trim()}"${refLine}\nCall document_status first, create/draw the sprite, and verify visually with render_preview.`
+    : `\n\nThen call document_status to confirm the connection and tell me what is open in Oxel.${refLine}`;
+
+  return `Connect yourself to Oxel (local pixel-art & sprite workstation) as MCP server "oxel".\n${reqs}\n\n${setup}${taskLine}\nKeep the token private.`;
+}
+
+function McpPromptModal({
+  app,
+  info,
+  task,
+  hasRefs,
+  refNames,
+  onClose,
+  onOpenWithRefs,
+}: {
+  app: AgentApp;
+  info: McpInfo | null;
+  task: string;
+  hasRefs: boolean;
+  refNames: string[];
+  onClose(): void;
+  onOpenWithRefs(): void;
+}) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    addEventListener("keydown", k);
+    return () => removeEventListener("keydown", k);
+  }, [onClose]);
+  const prompt = buildAgentPrompt(app, info, task, refNames);
+  const meta = AGENT_META[app];
+
+  const copy = () => {
+    void navigator.clipboard.writeText(prompt).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    });
+  };
+
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-label={`Connect ${meta.name}`}>
+        <header>
+          <span className="row" style={{ gap: 8 }}>
+            {app === "antigravity" ? <AntigravityIcon /> : app === "chatgpt" ? <ChatGptIcon /> : <ClaudeIcon />}
+            <h2>{meta.name} — MCP Prompt</h2>
+          </span>
+          <span className="grow" />
+          {info && <span className={`pill${info.running ? " on" : ""}`} style={{ marginRight: 8 }}><i />{info.running ? "MCP ready" : "MCP offline"}</span>}
+          <button className="icon-btn" title="Close  Esc" onClick={onClose}><X size={16} /></button>
+        </header>
+        <section>
+          <p>{meta.hint}. Paste this prompt into <b>{meta.name}</b> so it connects Oxel and runs your task automatically:</p>
+          <div className="code">
+            {prompt}
+            <button className="icon-btn" title="Copy prompt" onClick={copy}>
+              {copied ? <Check size={14} /> : <Copy size={14} />}
+            </button>
+          </div>
+          <div className="row" style={{ marginTop: 12, justifyContent: "flex-end" }}>
+            <button className="btn ghost sm" onClick={() => { onClose(); useStore.getState().set({ settingsOpen: true }); }}>Full MCP Settings</button>
+            {hasRefs && (
+              <button className="btn sm" onClick={() => { copy(); onOpenWithRefs(); onClose(); }}>
+                Copy &amp; open canvas with refs
+              </button>
+            )}
+            <button className="btn primary sm" onClick={copy}>
+              {copied ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy prompt</>}
+            </button>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
 
 /** Lyra running, from the bundled demo — the screen's one moment of color. */
 function Showcase() {
@@ -80,20 +196,54 @@ function Showcase() {
 }
 
 export function Welcome() {
-  const { hasKey, set } = useStore();
+  const { hasKey, model, models, set } = useStore();
   const [text, setText] = useState("");
+  const [refs, setRefs] = useState<{ id: string; name: string; image: Image; png: string; url: string }[]>([]);
   const [mode, setMode] = useState<"indexed" | "rgba">("indexed");
   const [customOpen, setCustomOpen] = useState(false);
   const [cw, setCw] = useState(32);
   const [ch, setCh] = useState(32);
+  const [mcpPopup, setMcpPopup] = useState<AgentApp | null>(null);
+  const [info, setInfo] = useState<McpInfo | null>(null);
   const recent = recentFiles();
   const askRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    void mcpInfo().then(setInfo);
+  }, []);
+
+  const attach = async (files: FileList | File[] | null) => {
+    if (!files) return;
+    for (const f of [...files]) {
+      if (!f.type.startsWith("image/")) continue;
+      try {
+        const r = await loadReference(f);
+        setRefs((x) => [...x, { id: newId("ref"), name: f.name || "pasted.png", image: r.image, png: r.png, url: r.url }]);
+      } catch {
+        set({ status: `Could not read ${f.name || "image"}` });
+      }
+    }
+  };
+
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const imgs = [...e.clipboardData.files].filter((f) => f.type.startsWith("image/"));
+    if (imgs.length) {
+      e.preventDefault();
+      void attach(imgs);
+    }
+  };
+
+  const openCanvasWithRefs = () => {
+    const s = newDocument();
+    if (refs.length) s.refs.push(...refs.map(({ id, name, image, png }) => ({ id, name, image, png })));
+    return s;
+  };
 
   const ask = () => {
     const t = text.trim();
     if (!t) return;
-    if (!hasKey && native) return set({ settingsOpen: true, status: "Add your Anthropic API key to use Claude" });
-    newDocument();
+    if (!hasKey && native) return set({ byokOpen: true, status: "Add a BYOK key to run AI in-app, or click an MCP agent icon" });
+    openCanvasWithRefs();
     void agent.prompt(t, {});
   };
 
@@ -108,16 +258,30 @@ export function Welcome() {
       <div className="welcome-inner">
         <div className="welcome-main">
           <div>
-            <h1>Sprites &amp; animation, drawn with Claude</h1>
-            <p className="sub">Draw pixel by pixel with layers, palettes and a timeline, or describe a sprite and watch Claude build it on the same canvas.</p>
+            <h1>Sprites &amp; animation, drawn with AI</h1>
+            <p className="sub">Draw pixel by pixel with layers, palettes and a timeline — or connect Claude Code, Antigravity, or ChatGPT via MCP (recommended: Opus 5.5, Astra 6, Hydrogen).</p>
           </div>
 
           <div className="ask">
+            {refs.length > 0 && (
+              <div className="refchips">
+                {refs.map((r) => (
+                  <span key={r.id} className="refchip">
+                    <img src={r.url} alt="" />
+                    {r.name.slice(0, 18)}
+                    <button className="icon-btn" style={{ width: 20, height: 20 }} title="Remove" onClick={() => setRefs((x) => x.filter((it) => it.id !== r.id))}>
+                      <X size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <textarea
               ref={askRef}
               value={text}
-              placeholder="Describe a sprite — e.g. A 32×32 fire slime with a 4-frame idle, warm palette"
+              placeholder="Describe a sprite or paste a reference image — e.g. A 32×32 fire slime with a 4-frame idle"
               onChange={(e) => setText(e.target.value)}
+              onPaste={onPaste}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(); } }}
             />
             <div className="prompt-chips">
@@ -125,11 +289,35 @@ export function Welcome() {
                 <button key={q} className="chip" onClick={() => { setText(q); askRef.current?.focus(); }}>{q}</button>
               ))}
             </div>
-            <div className="row" style={{ marginTop: 8 }}>
-              <button className="key-pill" onClick={() => set({ settingsOpen: true })} title="Configure API key and MCP">
-                <KeyRound size={12} strokeWidth={1.5} />
-                <span className="mono">{hasKey || !native ? "Claude Opus 5.5 · ready" : "Set Anthropic API key"}</span>
-              </button>
+            <div className="row" style={{ marginTop: 10 }}>
+              <div className="ask-tools">
+                <label className="icon-btn" title="Attach reference image (or paste)">
+                  <ImagePlus size={15} strokeWidth={1.5} />
+                  <input type="file" accept="image/*" multiple hidden onChange={(e) => { void attach(e.target.files); e.target.value = ""; }} />
+                </label>
+                <span className="vsep" />
+                <div className="mcp-agents" title="Connect external AI agent via MCP">
+                  <span className="muted" style={{ fontSize: 11 }}>Connectable</span>
+                  <button className="agent-chip" onClick={() => setMcpPopup("antigravity")} title="Connect Antigravity via MCP">
+                    <AntigravityIcon /><span>Antigravity</span>
+                  </button>
+                  <button className="agent-chip" onClick={() => setMcpPopup("chatgpt")} title="Connect ChatGPT / Codex via MCP">
+                    <ChatGptIcon /><span>ChatGPT</span>
+                  </button>
+                  <button className="agent-chip" onClick={() => setMcpPopup("claude")} title="Connect Claude Code via MCP">
+                    <ClaudeIcon /><span>Claude</span>
+                  </button>
+                </div>
+                <button
+                  className={`byok-btn${hasKey ? " on" : ""}`}
+                  onClick={() => set({ byokOpen: true })}
+                  title={hasKey ? `BYOK model: ${model} (${models.length} detected) — click to switch` : "BYOK: enter API key to detect & choose models"}
+                >
+                  <KeyRound size={13} strokeWidth={1.5} />
+                  <span className="mono">{hasKey ? model : "BYOK"}</span>
+                  <ChevronDown size={12} strokeWidth={1.5} />
+                </button>
+              </div>
               <button className="btn accent" disabled={!text.trim()} onClick={ask}><ArrowUp size={16} strokeWidth={1.5} /> Draw</button>
             </div>
           </div>
@@ -196,6 +384,17 @@ export function Welcome() {
           </div>
         </aside>
       </div>
+      {mcpPopup && (
+        <McpPromptModal
+          app={mcpPopup}
+          info={info}
+          task={text}
+          hasRefs={refs.length > 0}
+          refNames={refs.map((r) => r.name)}
+          onClose={() => setMcpPopup(null)}
+          onOpenWithRefs={() => { openCanvasWithRefs(); }}
+        />
+      )}
     </main>
   );
 }

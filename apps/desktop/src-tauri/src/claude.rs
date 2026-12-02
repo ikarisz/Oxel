@@ -6,7 +6,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use tauri::ipc::Channel;
 
-const API: &str = "https://api.anthropic.com/";
+const ALLOWED_BASES: [&str; 4] = [
+    "https://api.anthropic.com/",
+    "https://api.openai.com/",
+    "https://generativelanguage.googleapis.com/",
+    "https://openrouter.ai/api/",
+];
 
 #[derive(Deserialize)]
 pub struct FetchReq {
@@ -30,9 +35,9 @@ fn client() -> &'static reqwest::Client {
     C.get_or_init(|| reqwest::Client::builder().user_agent(concat!("Oxel/", env!("CARGO_PKG_VERSION"))).build().expect("http client"))
 }
 
-/// Only api.anthropic.com is reachable; auth headers from the webview are dropped.
+/// Only official AI provider endpoints are reachable; auth headers from the webview are dropped.
 pub fn allowed(url: &str) -> bool {
-    url.starts_with(API)
+    ALLOWED_BASES.iter().any(|b| url.starts_with(b))
 }
 
 #[tauri::command]
@@ -40,7 +45,7 @@ pub async fn claude_fetch(req: FetchReq, on: Channel<Ev>) -> Result<(), String> 
     if !allowed(&req.url) {
         return Err(format!("blocked request to {}", req.url));
     }
-    let key = crate::secrets::api_key().ok_or("No Anthropic API key. Add one in Settings")?;
+    let key = crate::secrets::api_key().ok_or("No API key. Add one in BYOK / Settings")?;
     let method = reqwest::Method::from_bytes(req.method.as_bytes()).map_err(|e| e.to_string())?;
     let mut rb = client().request(method, &req.url);
     for (k, v) in &req.headers {
@@ -50,7 +55,11 @@ pub async fn claude_fetch(req: FetchReq, on: Channel<Ev>) -> Result<(), String> 
         }
         rb = rb.header(k, v);
     }
-    rb = rb.header("x-api-key", key);
+    if req.url.starts_with("https://api.anthropic.com/") {
+        rb = rb.header("x-api-key", key);
+    } else {
+        rb = rb.header("authorization", format!("Bearer {key}"));
+    }
     if let Some(b) = req.body {
         rb = rb.body(b);
     }

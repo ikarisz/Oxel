@@ -51,12 +51,13 @@ export interface RunDeps {
   messages: MessageParam[];
   limits: { maxSteps: number; maxCostUsd: number; maxMs: number };
   isApiError(e: unknown): boolean;
+  model?: string;
   now?: () => number;
 }
 
-export function buildParams(messages: MessageParam[], tools: ToolDef[]): StreamParams {
+export function buildParams(messages: MessageParam[], tools: ToolDef[], model = MODEL): StreamParams {
   return {
-    model: MODEL,
+    model,
     max_tokens: 64000,
     thinking: { type: "adaptive", display: "updates" },
     output_config: { effort: "high" },
@@ -130,7 +131,7 @@ export async function runStep(state: RunState, deps: RunDeps): Promise<void> {
   state.step++;
   let msg: B.BetaMessage;
   try {
-    msg = await deps.client.stream(buildParams(messages, deps.tools), {
+    msg = await deps.client.stream(buildParams(messages, deps.tools, deps.model), {
       text: (d) => emit({ k: "text", delta: d }),
       thinking: (d) => d.trim() && emit({ k: "progress", text: d }),
     });

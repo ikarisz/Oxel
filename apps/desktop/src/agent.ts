@@ -1,11 +1,17 @@
 import { allTools } from "@oxel/agent-tools";
-import { anthropicClient, answerAsk, isApiError, newRun, runStep, userTurn, type AgentClient, type MessageParam, type RunState } from "@oxel/agent-runner";
+import { anthropicClient, answerAsk, isApiError, newRun, openAiCompatClient, runStep, userTurn, type AgentClient, type MessageParam, type RunState } from "@oxel/agent-runner";
 import type { UiContext } from "@oxel/protocol";
-import { claudeFetch, native } from "./native";
+import { claudeFetch, native, type Provider } from "./native";
 import type { Session } from "./session";
 import { useStore } from "./store";
 
 const LIMITS = { maxSteps: 150, maxCostUsd: 5, maxMs: 45 * 60_000 };
+
+const PROVIDER_BASE: Record<Exclude<Provider, "anthropic">, string> = {
+  openai: "https://api.openai.com/v1",
+  google: "https://generativelanguage.googleapis.com/v1beta/openai",
+  openrouter: "https://openrouter.ai/api/v1",
+};
 
 /**
  * The in-app agent. Runs the same runner as before, now in the app: history is append-only
@@ -16,6 +22,7 @@ class AgentController {
   private state: RunState | null = null;
   private session: Session | null = null;
   private client: AgentClient | null = null;
+  private clientProvider: Provider | null = null;
 
   /** Fresh conversation for a newly opened document. */
   reset(session: Session | null) {
@@ -34,8 +41,8 @@ class AgentController {
     const session = store.session;
     if (!session) return;
     if (session !== this.session) this.reset(session);
-    if (!native) return store.pushChat({ kind: "status", tone: "error", text: "Claude runs inside the Oxel desktop app (pnpm app)" });
-    if (!store.hasKey) return store.set({ settingsOpen: true, status: "Add your Anthropic API key to use Claude" });
+    if (!native) return store.pushChat({ kind: "status", tone: "error", text: "In-app AI runs inside the Oxel desktop app (pnpm app)" });
+    if (!store.hasKey) return store.set({ byokOpen: true, status: "Add your BYOK API key to run AI in-app" });
 
     const refs = session.refs.splice(0);
     store.pushChat({ kind: "user", text, ...(refs.length ? { refs: refs.length } : {}) });
@@ -61,7 +68,14 @@ class AgentController {
   private async loop() {
     const state = this.state!;
     const session = this.session!;
-    this.client ??= anthropicClient({ apiKey: "keychain", fetch: claudeFetch });
+    const { provider, model } = useStore.getState();
+    const p: Provider = provider ?? "anthropic";
+    if (!this.client || this.clientProvider !== p) {
+      this.clientProvider = p;
+      this.client = p === "anthropic"
+        ? anthropicClient({ apiKey: "keychain", fetch: claudeFetch })
+        : openAiCompatClient({ apiKey: "keychain", fetch: claudeFetch, baseURL: PROVIDER_BASE[p] });
+    }
     const deps = {
       client: this.client,
       host: session.host(true),
@@ -70,6 +84,7 @@ class AgentController {
       messages: this.messages,
       limits: LIMITS,
       isApiError,
+      model,
     };
     while (state.status === "running" && this.state === state) await runStep(state, deps);
   }

@@ -1,6 +1,7 @@
 import { decodePxl, serializeSprite } from "@oxel/core";
 import { Download, PanelRight, Settings2 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ByokModal } from "./byok";
 import { CanvasView } from "./canvas-view";
 import { ClaudePanel } from "./claude-panel";
 import { EXPORTS, exportAs, newDocument, openDialog, save } from "./files";
@@ -55,7 +56,7 @@ function NewSpriteInline() {
 
 export function App() {
   const st = useStore();
-  const { session, rev, status, claudeOpen, settingsOpen, hover, zoom, set } = st;
+  const { session, rev, status, claudeOpen, settingsOpen, byokOpen, hover, zoom, set } = st;
   const [exportOpen, setExportOpen] = useState(false);
   const sprite = session?.doc.sprite ?? null;
   void rev;
@@ -182,6 +183,7 @@ export function App() {
       </footer>
 
       {settingsOpen && <Settings />}
+      {byokOpen && <ByokModal />}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import { toBase64 } from "@oxel/core";
  * Transport-agnostic: the Rust side receives HTTP or stdio and hands the body here.
  */
 export const MCP_PROTOCOL = "2025-06-18";
+const SUPPORTED_PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
 const HIDDEN = new Set([ASK_USER, "set_status"]);
 
 export interface McpExtraTool {
@@ -36,14 +37,16 @@ const err = (text: string) => ({ isError: true, content: [{ type: "text", text }
 
 async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
   switch (msg.method) {
-    case "initialize":
+    case "initialize": {
+      const reqVer = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : "";
       return {
-        protocolVersion: MCP_PROTOCOL,
+        protocolVersion: SUPPORTED_PROTOCOLS.has(reqVer) ? reqVer : MCP_PROTOCOL,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "oxel", version: host.version },
         instructions:
-          "Oxel is a pixel-art and sprite-animation editor running on this computer. Tools act on the document open in the Oxel window, which the user watches live. Start with get_document (or new_document / create_sprite when nothing is open). Coordinates are sprite pixels from the top-left; palette index 0 is transparent. Save with save_document and export with export_file when the user asks for files.",
+          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. Start with document_status (or new_document / create_sprite when nothing is open). Coordinates are sprite pixels from the top-left; palette index 0 is transparent. Use render_preview / inspect_canvas to visually inspect your sprite (returns PNG). Save with save_document and export with export_file when asked.",
       };
+    }
     case "ping":
       return {};
     case "tools/list":

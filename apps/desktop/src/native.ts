@@ -45,9 +45,22 @@ export const basename = (p: string) => p.split(/[\\/]/).pop() ?? p;
 export const dirname = (p: string) => p.slice(0, Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")));
 export const joinPath = (dir: string, name: string) => (dir ? `${dir}${dir.includes("\\") ? "\\" : "/"}${name}` : name);
 
+export type Provider = "anthropic" | "openai" | "google" | "openrouter";
+export interface KeyInfo {
+  hasKey: boolean;
+  provider: Provider | null;
+}
+export interface DetectedModel {
+  id: string;
+  name: string;
+  provider: Provider;
+}
+
 export const keyStatus = () => (native ? invoke<boolean>("key_status") : Promise.resolve(false));
-export const keySet = (key: string) => invoke<void>("key_set", { key });
+export const keyInfo = () => (native ? invoke<KeyInfo>("key_info") : Promise.resolve({ hasKey: false, provider: null }));
+export const keySet = (key: string) => invoke<KeyInfo>("key_set", { key });
 export const keyClear = () => invoke<void>("key_clear");
+export const detectModels = () => (native ? invoke<DetectedModel[]>("detect_models") : Promise.resolve([]));
 
 export interface McpInfo {
   running: boolean;
