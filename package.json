@@ -1,0 +1,29 @@
+{
+  "name": "oxel",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.7.1",
+  "scripts": {
+    "dev": "pnpm --filter @oxel/desktop dev",
+    "build": "pnpm -r build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "pnpm -r typecheck",
+    "test:perf": "node scripts/perf.mjs",
+    "demo:character": "tsx packages/agent-tools/demo/elf-ranger.ts",
+    "demo:video": "tsx packages/agent-tools/demo/run-video.ts",
+    "test:coverage": "vitest run --coverage --coverage.include=packages/core/src/** --coverage.exclude=**/*.d.ts",
+    "app": "pnpm --filter @oxel/desktop app",
+    "app:build": "pnpm --filter @oxel/desktop app:build",
+    "dev:cloud": "pnpm --parallel --filter @oxel/web --filter @oxel/worker dev",
+    "brand": "node scripts/brand.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

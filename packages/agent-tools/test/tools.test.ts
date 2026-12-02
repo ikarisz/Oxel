@@ -1,0 +1,323 @@
+import { composite, decodePng, emptyDocument, readRegion, resolveCel, celKey, spriteRegion, type Image } from "@oxel/core";
+import { describe, expect, it } from "vitest";
+import { allTools, executeTool, LocalHost, toAnthropicContent, toAnthropicTools, toMcpTools, type ToolResult } from "../src/index";
+
+const run = (host: LocalHost, name: string, input: unknown) => executeTool(allTools, host, name, input);
+const txt = (r: ToolResult) => r.content.filter((c) => c.type === "text").map((c) => (c as { text: string }).text).join("\n");
+const imgs = (r: ToolResult) => r.content.filter((c) => c.type === "image");
+
+async function must(host: LocalHost, name: string, input: unknown) {
+  const r = await run(host, name, input);
+  if (r.isError) throw new Error(`${name} failed: ${txt(r)}`);
+  return r;
+}
+
+async function setup(w = 16, h = 16) {
+  const host = new LocalHost(emptyDocument("doc_t"));
+  await must(host, "create_sprite", { width: w, height: h, palette: ["#000000", "#ffffff"] });
+  await must(host, "palette_generate", { ramps: [{ name: "red", base: "#c03030", steps: 4 }, { name: "blue", base: "#3050c0", steps: 4 }] });
+  return host;
+}
+
+const grid = (host: LocalHost, layer: string, f = 0) => {
+  const s = host.doc.sprite!;
+  const l = s.layers.find((x) => x.name === layer)!;
+  return readRegion(s, resolveCel(s, celKey(l.id, s.frames[f]!.id)), spriteRegion(s));
+};
+const count = (g: ArrayLike<number>) => Array.from(g).filter(Boolean).length;
+
+describe("registry", () => {
+  it("every tool has a JSON schema of type object and a unique name", () => {
+    const names = new Set(allTools.map((t) => t.name));
+    expect(names.size).toBe(allTools.length);
+    for (const t of toAnthropicTools(allTools)) {
+      expect(t.input_schema.type).toBe("object");
+      expect(t.description.length).toBeGreaterThan(20);
+      expect(JSON.stringify(t.input_schema)).not.toContain("$schema");
+    }
+    expect(toMcpTools(allTools)).toHaveLength(allTools.length);
+    expect(allTools.length).toBeGreaterThanOrEqual(45);
+  });
+
+  it("invalid input → is_error with paths, unknown tool → is_error", async () => {
+    const host = await setup();
+    const r = await run(host, "paint_grid", { layer: "x", rows: "nope" });
+    expect(r.isError).toBe(true);
+    expect(txt(r)).toMatch(/rows|origin|legend/);
+    expect((await run(host, "no_such_tool", {})).isError).toBe(true);
+    const missing = await run(host, "paint_grid", { layer: "ghost", origin: [0, 0], legend: { a: 1 }, rows: ["a"] });
+    expect(missing.isError).toBe(true);
+    expect(txt(missing)).toContain("not found");
+  });
+
+  it("tool results convert to Anthropic content with base64 PNG", async () => {
+    const host = await setup();
+    const r = await must(host, "view", {});
+    const c = toAnthropicContent(r);
+    const im = c.find((x) => x.type === "image") as { source: { data: string; media_type: string } };
+    expect(im.source.media_type).toBe("image/png");
+    expect(im.source.data.length).toBeGreaterThan(20);
+  });
+});
+
+describe("document + drawing", () => {
+  it("creates sprite, ramps, layers, paints and fills", async () => {
+    const host = await setup();
+    const s = host.doc.sprite!;
+    expect(s.palette.colors).toHaveLength(1 + 2 + 8);
+    expect(s.palette.ramps.map((r) => r.name)).toEqual(["red", "blue"]);
+    await must(host, "layer_add", { name: "body", role: "base" });
+    await must(host, "layer_add", { name: "shade", role: "shade", clipToBelow: true });
+    expect((await run(host, "layer_add", { name: "body" })).isError).toBe(true);
+
+    const r = await must(host, "paint_grid", { layer: "body", origin: [4, 4], legend: { r: 5 }, rows: ["rrrr", "r__r", "rrrr"] });
+    expect(txt(r)).toContain("10 px changed");
+    expect(imgs(r)).toHaveLength(1);
+    // "_" left pixels untouched
+    expect(grid(host, "body")[5 * 16 + 5]).toBe(0);
+    await must(host, "fill", { layer: "body", at: [5, 5], color: 6 });
+    expect(grid(host, "body")[5 * 16 + 5]).toBe(6);
+
+    await must(host, "draw", { layer: "body", ops: [{ op: "line", from: [0, 15], to: [15, 15], color: 1 }, { op: "rect", region: { x: 10, y: 0, w: 3, h: 3 }, color: 2, filled: true }] });
+    expect(count(grid(host, "body"))).toBe(12 + 16 + 9);
+    // indexed sprite rejects hex
+    expect((await run(host, "draw", { layer: "body", ops: [{ op: "px", at: [[0, 0]], color: "#ff0000" }] })).isError).toBe(true);
+  });
+
+  it("gradient along a ramp and erase", async () => {
+    const host = await setup();
+    await must(host, "layer_add", { name: "sky" });
+    await must(host, "draw", { layer: "sky", ops: [{ op: "gradient", region: { x: 0, y: 0, w: 16, h: 8 }, ramp: "blue", angle: 90 }] });
+    const g = grid(host, "sky");
+    const ramp = host.doc.sprite!.palette.ramps[1]!.indices;
+    expect(g[0]).toBe(ramp[0]);
+    expect(g[7 * 16]).toBe(ramp[3]);
+    await must(host, "erase_region", { layer: "sky", region: { x: 0, y: 0, w: 16, h: 4 } });
+    expect(count(grid(host, "sky"))).toBe(64);
+  });
+
+  it("frames, tags and transform move/flip", async () => {
+    const host = await setup();
+    await must(host, "layer_add", { name: "a" });
+    await must(host, "paint_grid", { layer: "a", origin: [0, 0], legend: { x: 3 }, rows: ["xx", "x."] });
+    await must(host, "frame_add", { copyFrom: 0, count: 3 });
+    expect(host.doc.sprite!.frames).toHaveLength(4);
+    expect(count(grid(host, "a", 3))).toBe(3);
+    await must(host, "tag_set", { name: "idle", from: 0, to: 3 });
+    expect(host.doc.sprite!.tags[0]!.name).toBe("idle");
+    await must(host, "transform", { layer: "a", frames: [1], action: "move", dx: 5, dy: 2 });
+    expect(grid(host, "a", 1)[2 * 16 + 5]).toBe(3);
+    expect(grid(host, "a", 1)[0]).toBe(0);
+    await must(host, "transform", { layer: "a", frames: [2], action: "flipX" });
+    expect(grid(host, "a", 2)[15]).toBe(3);
+    expect(grid(host, "a", 2)[16 + 15]).toBe(3);
+    expect(grid(host, "a", 2)[16 + 14]).toBe(0);
+    await must(host, "frame_remove", { frames: [3] });
+    expect(host.doc.sprite!.frames).toHaveLength(3);
+  });
+
+  it("locked layers are refused", async () => {
+    const host = await setup();
+    await must(host, "layer_add", { name: "a" });
+    await must(host, "layer_update", { layer: "a", patch: { locked: true } });
+    const r = await run(host, "fill", { layer: "a", at: [0, 0], color: 1 });
+    expect(r.isError).toBe(true);
+    expect(txt(r)).toContain("locked");
+  });
+});
+
+describe("smart ops", () => {
+  async function blob() {
+    const host = await setup();
+    await must(host, "layer_add", { name: "base", role: "base" });
+    await must(host, "layer_add", { name: "shade", role: "shade" });
+    await must(host, "layer_add", { name: "line", role: "outline" });
+    const red = host.doc.sprite!.palette.ramps[0]!.indices;
+    await must(host, "draw", { layer: "base", ops: [{ op: "ellipse", region: { x: 3, y: 3, w: 10, h: 10 }, color: red[2]!, filled: true }] });
+    return { host, red };
+  }
+
+  it("auto_outline wraps the silhouette, selout uses the darkest ramp color", async () => {
+    const { host, red } = await blob();
+    await must(host, "auto_outline", { source: ["base"], target: "line", color: 1 });
+    const n = count(grid(host, "line"));
+    expect(n).toBeGreaterThan(20);
+    const base = grid(host, "base"), line = grid(host, "line");
+    for (let p = 0; p < 256; p++) if (line[p]) expect(base[p]).toBe(0);
+    await must(host, "erase_region", { layer: "line" });
+    await must(host, "auto_outline", { source: ["base"], target: "line", selout: true });
+    expect(new Set(Array.from(grid(host, "line")).filter(Boolean))).toEqual(new Set([red[0]]));
+  });
+
+  it("shade darkens away from the light and adds highlights", async () => {
+    const { host, red } = await blob();
+    const r = await must(host, "shade", { source: ["base"], target: "shade", light: "top-left", levels: 1 });
+    expect(imgs(r)).toHaveLength(1);
+    const sh = grid(host, "shade");
+    // bottom-right of the blob in shadow, top-left lit
+    expect(sh[11 * 16 + 11]).toBe(red[1]);
+    expect(Array.from(sh).filter((v) => v === red[3]).length).toBeGreaterThan(0);
+  });
+
+  it("dither, ramp_shift, recolor, cleanup", async () => {
+    const { host, red } = await blob();
+    await must(host, "layer_add", { name: "d" });
+    await must(host, "dither", { layer: "d", region: { x: 0, y: 0, w: 4, h: 4 }, colorA: 1, colorB: 2, pattern: "checker", ratio: 0.5 });
+    const d = grid(host, "d");
+    expect(new Set([d[0], d[1]])).toEqual(new Set([1, 2]));
+    expect(d[0]).toBe(d[2]);
+    await must(host, "ramp_shift", { layer: "base", steps: -1 });
+    expect(new Set(Array.from(grid(host, "base")).filter(Boolean))).toEqual(new Set([red[1]]));
+    await must(host, "recolor", { layers: ["base"], map: { [String(red[1])]: 2 } });
+    expect(new Set(Array.from(grid(host, "base")).filter(Boolean))).toEqual(new Set([2]));
+    await must(host, "draw", { layer: "d", ops: [{ op: "rect", region: { x: 8, y: 0, w: 5, h: 5 }, color: 1, filled: true }, { op: "px", at: [[10, 2]], color: 2 }] });
+    const c = await must(host, "cleanup", { layer: "d", rules: ["orphans"] });
+    expect(txt(c)).toContain("orphans");
+    expect(grid(host, "d")[2 * 16 + 10]).toBe(1);
+  });
+});
+
+describe("perception", () => {
+  it("get_document, view (grid + region), view_layers, read_pixels, analyze, compare", async () => {
+    const host = await setup();
+    await must(host, "layer_add", { name: "a" });
+    await must(host, "paint_grid", { layer: "a", origin: [2, 2], legend: { x: 4, o: 1 }, rows: ["oxo", "xxx", "oxo"] });
+    const doc = JSON.parse(txt(await must(host, "get_document", {})));
+    expect(doc.size).toEqual([16, 16]);
+    expect(doc.layers[0].name).toBe("a");
+    const v = await must(host, "view", { region: { x: 0, y: 0, w: 8, h: 8 }, scale: 8 });
+    const png = decodePng((v.content.find((c) => c.type === "image") as { png: Uint8Array }).png);
+    expect(png.width).toBeGreaterThanOrEqual(64);
+    expect(imgs(await must(host, "view_layers", {}))).toHaveLength(1);
+    const rp = txt(await must(host, "read_pixels", { layer: "a", region: { x: 2, y: 2, w: 3, h: 3 } }));
+    expect(rp.length).toBeGreaterThan(5);
+    const an = txt(await must(host, "analyze", {}));
+    expect(an).toMatch(/colors|bbox/i);
+    const cmp = await must(host, "compare", { a: { frame: 0 }, b: { frame: 0 }, mode: "diff" });
+    expect(txt(cmp)).toMatch(/0 (px|pixels)/);
+  });
+});
+
+describe("animation", () => {
+  async function stickman() {
+    const host = await setup(24, 24);
+    for (const n of ["legB", "armB", "body", "head", "legF", "armF"]) await must(host, "layer_add", { name: n });
+    const P = (layer: string, ops: unknown[]) => must(host, "draw", { layer, ops });
+    await P("body", [{ op: "rect", region: { x: 10, y: 8, w: 4, h: 7 }, color: 5, filled: true }]);
+    await P("head", [{ op: "rect", region: { x: 10, y: 3, w: 4, h: 4 }, color: 6, filled: true }]);
+    await P("legF", [{ op: "line", from: [12, 15], to: [12, 21], color: 1 }]);
+    await P("legB", [{ op: "line", from: [11, 15], to: [11, 21], color: 7 }]);
+    await P("armF", [{ op: "line", from: [12, 9], to: [12, 14], color: 2 }]);
+    await P("armB", [{ op: "line", from: [11, 9], to: [11, 14], color: 7 }]);
+    await must(host, "rig_define", {
+      parts: [
+        { name: "body", layer: "body", pivot: [12, 14] },
+        { name: "head", layer: "head", pivot: [12, 7], parent: "body" },
+        { name: "armF", layer: "armF", pivot: [12, 9], parent: "body" },
+        { name: "armB", layer: "armB", pivot: [11, 9], parent: "body" },
+        { name: "legF", layer: "legF", pivot: [12, 15] },
+        { name: "legB", layer: "legB", pivot: [11, 15] },
+      ],
+    });
+    return host;
+  }
+
+  it("run8 template creates 8 posed frames + tag, bake renders swinging limbs", async () => {
+    const host = await stickman();
+    await must(host, "motion_template", { template: "run8", parts: { body: "body", head: "head", armF: "armF", armB: "armB", legF: "legF", legB: "legB" } });
+    const s = host.doc.sprite!;
+    expect(s.frames).toHaveLength(9);
+    expect(s.tags.find((t) => t.name === "run")).toMatchObject({ from: 1, to: 8 });
+    expect(s.frames[1]!.durationMs).toBe(80);
+    await must(host, "rig_bake", {});
+    // rest frame untouched
+    expect(grid(host, "legF", 0)[21 * 24 + 12]).toBe(1);
+    // frame 1: front leg swung forward (foot to the right of the hip), back leg backward
+    const lf = grid(host, "legF", 1), lb = grid(host, "legB", 1);
+    const footX = (g: ArrayLike<number>) => { let best = -1, bx = 0; for (let p = 0; p < g.length; p++) if (g[p] && Math.floor(p / 24) >= best) { best = Math.floor(p / 24); bx = p % 24; } return bx; };
+    expect(footX(lf)).toBeGreaterThan(13);
+    expect(footX(lb)).toBeLessThan(10);
+    // frame 5 is mirrored phase
+    expect(footX(grid(host, "legF", 5))).toBeLessThan(10);
+    // every frame still has every part
+    for (let f = 1; f <= 8; f++) for (const n of ["body", "head", "legF", "legB", "armF", "armB"]) expect(count(grid(host, n, f))).toBeGreaterThan(2);
+    const cs = await must(host, "contact_sheet", { tag: "run", guides: ["baseline"] });
+    expect(imgs(cs)).toHaveLength(1);
+    const mr = txt(await must(host, "motion_report", { tag: "run" }));
+    expect(mr).toMatch(/f1|frame/);
+  });
+
+  it("rig_pose + inbetween interpolate", async () => {
+    const host = await stickman();
+    await must(host, "frame_add", { copyFrom: 0, count: 2 });
+    await must(host, "rig_pose", { frames: [1], poses: { armF: { rot: 0 } } });
+    await must(host, "rig_pose", { frames: [2], poses: { armF: { rot: -90 } } });
+    await must(host, "inbetween", { from: 1, to: 2, count: 1 });
+    const s = host.doc.sprite!;
+    expect(s.frames).toHaveLength(4);
+    const mid = s.rig!.poses[s.frames[2]!.id]!;
+    const armF = s.rig!.parts.find((p) => p.name === "armF")!;
+    expect(mid[armF.id]!.rot).toBeCloseTo(-45);
+    expect(count(grid(host, "armF", 2))).toBeGreaterThan(2);
+  });
+});
+
+describe("reference + lighting + workflow", () => {
+  function refImage(): Image {
+    const w = 32, h = 32, data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const inside = (x - 16) ** 2 + (y - 16) ** 2 < 100;
+        data.set(inside ? [200, 40, 40, 255] : [255, 255, 255, 255], i);
+      }
+    return { width: w, height: h, data };
+  }
+
+  it("lists, views, extracts palette and pixelizes a reference", async () => {
+    const host = await setup();
+    host.refs.set("ref_1", { name: "ball", image: refImage() });
+    expect(txt(await must(host, "list_references", {}))).toContain("ref_1: ball (32x32)");
+    expect(imgs(await must(host, "view_reference", { ref: "ref_1", grid: true }))).toHaveLength(1);
+    expect((await run(host, "view_reference", { ref: "nope" })).isError).toBe(true);
+    const ex = txt(await must(host, "extract_palette", { ref: "ref_1", k: 2, apply: "append" }));
+    expect(ex).toMatch(/#c82828|#ffffff/);
+    await must(host, "layer_add", { name: "sketch", role: "sketch" });
+    await must(host, "pixelize_reference", { ref: "ref_1", layer: "sketch", width: 16, height: 16, removeBackground: true });
+    const g = grid(host, "sketch");
+    expect(g[0]).toBe(0); // background removed
+    expect(g[8 * 16 + 8]).not.toBe(0);
+    await must(host, "place_reference_layer", { ref: "ref_1" });
+    expect(host.doc.sprite!.layers[0]!.role).toBe("reference");
+    expect(host.doc.sprite!.layers[0]!.locked).toBe(true);
+  });
+
+  it("fx_generate draws frames along a ramp; normal_map + light_preview return images", async () => {
+    const host = await setup(24, 24);
+    await must(host, "layer_add", { name: "fx", role: "fx" });
+    await must(host, "fx_generate", { layer: "fx", kind: "burst", region: { x: 0, y: 0, w: 24, h: 24 }, ramp: "red", frames: 4 });
+    const s = host.doc.sprite!;
+    expect(s.frames).toHaveLength(4);
+    const red = new Set(s.palette.ramps[0]!.indices);
+    for (let f = 0; f < 4; f++) for (const v of grid(host, "fx", f)) if (v) expect(red.has(v)).toBe(true);
+    expect(count(grid(host, "fx", 1))).toBeGreaterThan(0);
+    expect(imgs(await must(host, "normal_map", {}))).toHaveLength(1);
+    expect(imgs(await must(host, "light_preview", { lights: [{ pos: [0, 0, 10], radius: 40 }] }))).toHaveLength(1);
+  });
+
+  it("checkpoint + revert undo exactly the steps after the checkpoint", async () => {
+    const host = await setup();
+    await must(host, "layer_add", { name: "a" });
+    const cp = txt(await must(host, "checkpoint", { name: "before paint" })).split(" ")[1]!;
+    await must(host, "fill", { layer: "a", at: [0, 0], color: 1 });
+    await must(host, "layer_add", { name: "b" });
+    expect(txt(await must(host, "revert", { checkpoint: cp }))).toBe("reverted 2 step(s)");
+    expect(count(grid(host, "a"))).toBe(0);
+    expect(host.doc.sprite!.layers.map((l) => l.name)).toEqual(["a"]);
+    expect((await run(host, "revert", { checkpoint: "cp_nope" })).isError).toBe(true);
+    await must(host, "set_status", { text: "working" });
+    expect(host.status).toBe("working");
+    const img = composite(host.doc.sprite!, host.doc.sprite!.frames[0]!.id);
+    expect(img.width).toBe(16);
+  });
+});

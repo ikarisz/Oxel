@@ -1,0 +1,90 @@
+import { allTools, ASK_USER, toMcpTools, type ToolResult } from "@oxel/agent-tools";
+import { toBase64 } from "@oxel/core";
+
+/**
+ * MCP JSON-RPC for the desktop app: tools act on the document open in the Oxel window,
+ * so the person watching sees an external agent (Claude Code, Claude Desktop…) draw live.
+ * Transport-agnostic: the Rust side receives HTTP or stdio and hands the body here.
+ */
+export const MCP_PROTOCOL = "2025-06-18";
+const HIDDEN = new Set([ASK_USER, "set_status"]);
+
+export interface McpExtraTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  run(args: Record<string, unknown>): Promise<ToolResult>;
+}
+
+export interface McpHost {
+  /** Run a document tool on the open document. */
+  callTool(name: string, input: unknown): Promise<ToolResult>;
+  /** App-level tools (open/save/export…). */
+  extra: McpExtraTool[];
+  version: string;
+}
+
+type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: Record<string, unknown> };
+
+export function mcpToolList(host: Pick<McpHost, "extra">) {
+  const extra = host.extra.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
+  return [...extra, ...toMcpTools(allTools.filter((t) => !HIDDEN.has(t.name)))];
+}
+
+export const mcpContent = (r: ToolResult) => r.content.map((c) => (c.type === "text" ? { type: "text", text: c.text } : { type: "image", data: toBase64(c.png), mimeType: "image/png" }));
+const err = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+
+async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
+  switch (msg.method) {
+    case "initialize":
+      return {
+        protocolVersion: MCP_PROTOCOL,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "oxel", version: host.version },
+        instructions:
+          "Oxel is a pixel-art and sprite-animation editor running on this computer. Tools act on the document open in the Oxel window, which the user watches live. Start with get_document (or new_document / create_sprite when nothing is open). Coordinates are sprite pixels from the top-left; palette index 0 is transparent. Save with save_document and export with export_file when the user asks for files.",
+      };
+    case "ping":
+      return {};
+    case "tools/list":
+      return { tools: mcpToolList(host) };
+    case "tools/call": {
+      const name = String(msg.params?.name ?? "");
+      const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
+      const extra = host.extra.find((t) => t.name === name);
+      try {
+        if (extra) {
+          const r = await extra.run(args);
+          return { content: mcpContent(r), ...(r.isError ? { isError: true } : {}) };
+        }
+        if (HIDDEN.has(name) || !allTools.some((t) => t.name === name)) return err(`Unknown tool ${name}`);
+        const r = await host.callTool(name, args);
+        return { content: mcpContent(r), ...(r.isError ? { isError: true } : {}) };
+      } catch (e) {
+        return err(e instanceof Error ? e.message : String(e));
+      }
+    }
+    default:
+      throw Object.assign(new Error(`Method not found: ${msg.method}`), { code: -32601 });
+  }
+}
+
+/** Handle one JSON-RPC body (single message or batch). Returns null for notifications only. */
+export async function handleMcp(body: unknown, host: McpHost): Promise<unknown | null> {
+  const msgs = (Array.isArray(body) ? body : [body]) as Rpc[];
+  const out: unknown[] = [];
+  for (const m of msgs) {
+    if (!m || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
+      out.push({ jsonrpc: "2.0", id: m?.id ?? null, error: { code: -32600, message: "Invalid Request" } });
+      continue;
+    }
+    if (m.id === undefined) continue;
+    try {
+      out.push({ jsonrpc: "2.0", id: m.id, result: await handle(m, host) });
+    } catch (e) {
+      out.push({ jsonrpc: "2.0", id: m.id, error: { code: (e as { code?: number }).code ?? -32603, message: e instanceof Error ? e.message : String(e) } });
+    }
+  }
+  if (!out.length) return null;
+  return Array.isArray(body) ? out : out[0];
+}
