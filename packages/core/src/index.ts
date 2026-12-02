@@ -29,6 +29,7 @@ export * from "./ops/grid-ops";
 export * from "./ops/pixelize";
 export * from "./ops/lighting";
 export * from "./ops/rig";
+export * from "./ops/restyle";
 
 export * from "./render/sheet";
 

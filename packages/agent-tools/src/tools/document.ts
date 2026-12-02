@@ -102,6 +102,22 @@ export const paletteGenerate = defineTool({
   },
 });
 
+export const canvasResize = defineTool({
+  name: "canvas_resize",
+  group: "document",
+  description:
+    "Change the canvas size without scaling pixels. anchor c (default) keeps the drawing centered (rig pivots and slices move with it); tl keeps the top-left fixed. Use it when an animation clips at the canvas edge (motion_report warns) or a design needs more room.",
+  input: z.object({ width: z.number().int().min(1).max(1024), height: z.number().int().min(1).max(1024), anchor: z.enum(["c", "tl"]).default("c") }),
+  mutates: true,
+  run(host, i) {
+    const s = sprite(host);
+    const [w0, h0] = [s.width, s.height];
+    host.apply([{ t: "sprite.resize", width: i.width, height: i.height, anchor: i.anchor }], "resize canvas");
+    const ox = i.anchor === "c" ? Math.floor((i.width - w0) / 2) : 0, oy = i.anchor === "c" ? Math.floor((i.height - h0) / 2) : 0;
+    return ok(text(`Canvas ${w0}x${h0} → ${i.width}x${i.height}; content moved by ${ox},${oy}${ox || oy ? " (update any coordinates you noted)" : ""}.`));
+  },
+});
+
 export const layerAdd = defineTool({
   name: "layer_add",
   group: "document",
@@ -317,4 +333,4 @@ export const tagRemove = defineTool({
   },
 });
 
-export const documentTools = [createSprite, paletteSet, paletteAdd, rampSet, paletteGenerate, layerAdd, layerUpdate, layerMove, layerRemove, layerDuplicate, frameAdd, frameUpdate, frameMove, frameRemove, tagSet, tagRemove];
+export const documentTools = [createSprite, canvasResize, paletteSet, paletteAdd, rampSet, paletteGenerate, layerAdd, layerUpdate, layerMove, layerRemove, layerDuplicate, frameAdd, frameUpdate, frameMove, frameRemove, tagSet, tagRemove];

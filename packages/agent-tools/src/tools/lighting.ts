@@ -42,10 +42,10 @@ export const fxGenerate = defineTool({
   name: "fx_generate",
   group: "lighting",
   description:
-    "Procedurally draw an effect animation onto a layer across consecutive frames using a palette ramp (dark→bright): burst, slash, smoke, spark, glow, magic-circle. Region = effect bounds. Creates frames if needed. Use an 'fx' layer (blend add/screen looks good).",
+    "Procedurally draw an effect animation onto a layer across consecutive frames using a palette ramp (dark→bright): burst, slash, smoke, spark, glow, magic-circle, bolt (lightning from the left edge of the region to the right; flip the layer for leftward). Region = effect bounds. Creates frames if needed. Use an 'fx' layer (blend add/screen looks good).",
   input: z.object({
     layer: LayerRef,
-    kind: z.enum(["burst", "slash", "smoke", "spark", "glow", "magic-circle"]),
+    kind: z.enum(["burst", "slash", "smoke", "spark", "glow", "magic-circle", "bolt"]),
     region: RegionSchema,
     ramp: z.string(),
     startFrame: z.number().int().min(0).default(0),

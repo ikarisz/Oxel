@@ -1,4 +1,4 @@
-import { allTools, ASK_USER, toMcpTools, type ToolResult } from "@oxel/agent-tools";
+import { allTools, ASK_USER, guide, toMcpTools, type ToolDef, type ToolResult } from "@oxel/agent-tools";
 import { toBase64 } from "@oxel/core";
 
 /**
@@ -9,6 +9,9 @@ import { toBase64 } from "@oxel/core";
 export const MCP_PROTOCOL = "2025-06-18";
 const SUPPORTED_PROTOCOLS = new Set(["2025-06-18", "2025-03-26", "2024-11-05"]);
 const HIDDEN = new Set([ASK_USER, "set_status"]);
+/** MCP clients never see the in-app system prompt, so they get it as a tool. */
+const MCP_ONLY = [guide] as unknown as ToolDef[];
+const mcpTools = () => [...MCP_ONLY, ...allTools.filter((t) => !HIDDEN.has(t.name))];
 
 export interface McpExtraTool {
   name: string;
@@ -29,7 +32,7 @@ type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method: string; params
 
 export function mcpToolList(host: Pick<McpHost, "extra">) {
   const extra = host.extra.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }));
-  return [...extra, ...toMcpTools(allTools.filter((t) => !HIDDEN.has(t.name)))];
+  return [...extra, ...toMcpTools(mcpTools())];
 }
 
 export const mcpContent = (r: ToolResult) => r.content.map((c) => (c.type === "text" ? { type: "text", text: c.text } : { type: "image", data: toBase64(c.png), mimeType: "image/png" }));
@@ -44,7 +47,7 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "oxel", version: host.version },
         instructions:
-          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. Start with document_status (or new_document / create_sprite when nothing is open). For attached references, call analyze_reference to extract exact native pixel scale, hex palette, and 1:1 char-grid blueprint. When editing or adding onto existing art (e.g. adding a hat), call analyze_style + view + read_pixels first to match bbox anchors, outline style, light direction, and palette. Coordinates are sprite pixels from top-left; palette index 0 is transparent. Verify visually with view / render_preview. Save with save_document and export with export_file when asked.",
+          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. FIRST call guide once: it is Oxel's working method and playbooks, and following it is what keeps results on-model. Then document_status (or new_document / create_sprite when nothing is open). References: analyze_reference. Editing existing art: analyze_style + view + read_pixels first. Animation: build and verify one rest drawing on frame 0, cut parts with split_layer, rig, motion_template, rig_bake; never redraw frames freehand; gate with contact_sheet + motion_report until it reports no identity warnings. Coordinates are sprite pixels from top-left; palette index 0 is transparent. Save with save_document and export with export_file when asked.",
       };
     }
     case "ping":
@@ -60,7 +63,11 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
           const r = await extra.run(args);
           return { content: mcpContent(r), ...(r.isError ? { isError: true } : {}) };
         }
-        if (HIDDEN.has(name) || !allTools.some((t) => t.name === name)) return err(`Unknown tool ${name}`);
+        if (name === guide.name) {
+          const r = await guide.run(undefined as never, guide.input.parse(args));
+          return { content: mcpContent(r) };
+        }
+        if (!mcpTools().some((t) => t.name === name)) return err(`Unknown tool ${name}`);
         const r = await host.callTool(name, args);
         return { content: mcpContent(r), ...(r.isError ? { isError: true } : {}) };
       } catch (e) {

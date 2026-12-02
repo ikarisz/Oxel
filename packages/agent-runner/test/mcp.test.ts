@@ -48,4 +48,14 @@ describe("desktop MCP", () => {
     const batch = (await handleMcp([rpc(7, "ping"), rpc(8, "ping")], h)) as unknown[];
     expect(batch).toHaveLength(2);
   });
+
+  it("serves the working guide to MCP clients", async () => {
+    const { h } = host();
+    expect(mcpToolList(h).some((t) => t.name === "guide")).toBe(true);
+    const g = (await handleMcp(rpc(9, "tools/call", { name: "guide", arguments: {} }), h)) as { result: { content: { text: string }[] } };
+    const t = g.result.content[0]!.text;
+    expect(t).toContain("## Playbooks");
+    expect(t).toContain("split_layer");
+    expect(t).toContain("## Quality checklist");
+  });
 });

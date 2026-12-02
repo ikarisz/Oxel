@@ -114,7 +114,7 @@ describe("png", () => {
     expect([...back.data]).toEqual([...img.data]);
   });
 
-  function rawPng(w: number, h: number, colorType: number, rows: number[][], extra: [string, number[]][] = []) {
+  function rawPng(w: number, h: number, colorType: number, rows: number[][], extra: [string, number[]][] = [], depth = 8) {
     const crcTable = Array.from({ length: 256 }, (_, n) => {
       let c = n;
       for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -136,7 +136,7 @@ describe("png", () => {
     const ihdr = Buffer.alloc(13);
     ihdr.writeUInt32BE(w, 0);
     ihdr.writeUInt32BE(h, 4);
-    ihdr[8] = 8;
+    ihdr[8] = depth;
     ihdr[9] = colorType;
     return new Uint8Array(Buffer.concat([
       Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -163,6 +163,19 @@ describe("png", () => {
     const pal = decodePng(rawPng(2, 1, 3, [[0, 0, 1]], [["PLTE", [255, 0, 0, 0, 255, 0]], ["tRNS", [0]]]));
     expect(px(pal, 0, 0)).toEqual([255, 0, 0, 0]);
     expect(px(pal, 1, 0)).toEqual([0, 255, 0, 255]);
+  });
+  it("decodes low bit-depth palette and gray PNGs (common for pixel-art sprites)", () => {
+    // 3x1 palette at 4 bits: indices 1,2,0 packed as 0x12 0x00
+    const pal4 = decodePng(rawPng(3, 1, 3, [[0, 0x12, 0x00]], [["PLTE", [0, 0, 0, 255, 0, 0, 0, 0, 255]], ["tRNS", [0]]], 4));
+    expect(px(pal4, 0, 0)).toEqual([255, 0, 0, 255]);
+    expect(px(pal4, 1, 0)).toEqual([0, 0, 255, 255]);
+    expect(px(pal4, 2, 0)[3]).toBe(0);
+    // 1-bit gray, filter Sub on the packed byte: 0b10100000 → white, black, white
+    const g1 = decodePng(rawPng(3, 1, 0, [[0, 0b10100000]], [], 1));
+    expect([px(g1, 0, 0)[0], px(g1, 1, 0)[0], px(g1, 2, 0)[0]]).toEqual([255, 0, 255]);
+    // 16-bit RGB keeps the high byte
+    const c16 = decodePng(rawPng(1, 1, 2, [[0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc]], [], 16));
+    expect(px(c16, 0, 0)).toEqual([0x12, 0x56, 0x9a, 255]);
   });
   it("rejects unsupported files", () => {
     expect(() => decodePng(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))).toThrow(/not a PNG/);

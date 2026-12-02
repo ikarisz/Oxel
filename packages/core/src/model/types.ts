@@ -101,6 +101,8 @@ export interface PartPose {
   dy: number;
   rot: number;
   flipX?: boolean;
+  /** Part not drawn on this frame (props picked up / put away); children hide too. */
+  hidden?: boolean;
 }
 
 export interface Rig {

@@ -1,7 +1,7 @@
 import { rgba, unpack } from "../model/color";
 import type { Color } from "../model/types";
 import type { Image } from "../render/composite";
-import { labDist2, labToLch, lchToLab, oklabToRgb, rgbToOklab, type Lab } from "./oklab";
+import { labDist2, labToLch, lchToLab, lchToRgbInGamut, oklabToRgb, rgbToOklab, type Lab } from "./oklab";
 
 /** Nearest palette index (skipping index 0) by OKLab distance, with a small cache. */
 export class PaletteMatcher {
@@ -123,16 +123,20 @@ export function hueShiftRamp(base: Color, steps: number, hueShift = 12, satShift
   const [r, g, b] = unpack(base);
   const [L, C, h] = labToLch(rgbToOklab(r, g, b));
   const mid = (steps - 1) / 2;
+  const span = Math.min(0.28, 0.16 + 0.03 * (steps - 1)); // short ramps need smaller jumps
   const out: Color[] = [];
   for (let s = 0; s < steps; s++) {
     const t = (s - mid) / Math.max(1, mid); // -1 dark … +1 light
-    const L2 = Math.min(0.97, Math.max(0.08, L + t * 0.28));
+    // Light bases leave little headroom: compress the highlight side instead of clipping two steps to white.
+    const L2 = Math.min(0.97, Math.max(0.08, L + t * (t > 0 ? Math.min(span, Math.max(0.06, 0.97 - L)) : span)));
     // Rotate toward yellow (~1.2 rad) when lighter, toward blue (~-1.9 rad) when darker.
-    const target = t > 0 ? 1.2 : -1.9;
+    // Shadows of yellows/oranges go toward red-orange (not through green); others toward blue.
+    const warm = h > 0.75 && h < 2.2;
+    const target = t > 0 ? 1.2 : warm ? 0.55 : -1.9;
     const delta = Math.atan2(Math.sin(target - h), Math.cos(target - h));
     const h2 = h + Math.sign(delta) * Math.min(Math.abs(delta), Math.abs(t) * ((hueShift * Math.PI) / 180) * mid);
     const C2 = Math.max(0, C * (1 + (t < 0 ? satShift : -satShift) * Math.abs(t)));
-    const [rr, gg, bb] = oklabToRgb(lchToLab([L2, C2, h2]));
+    const [rr, gg, bb] = lchToRgbInGamut([L2, C2, h2]);
     out.push(rgba(rr, gg, bb));
   }
   return out;

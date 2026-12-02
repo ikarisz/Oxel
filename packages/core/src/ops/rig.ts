@@ -39,10 +39,17 @@ export function bakeRigFrame(sprite: Sprite, rig: Rig, restFrameId: string, fram
   return rig.parts.map((part) => {
     const src = readRegion(sprite, resolveCel(sprite, celKey(part.layerId, restFrameId)), spriteRegion(sprite));
     const wp = worldPose(rig, frameId, part.id);
+    if (isHidden(rig, frameId, part.id)) return { partId: part.id, layerId: part.layerId, grid: src.map(() => 0) as Grid };
     let g: Grid = src;
     if (wp.flipX) g = shiftGrid(flipGrid(g, w, h, "x"), w, h, Math.round(2 * wp.pivot[0] - w), 0);
     if (wp.rot) g = rotateGrid(g, w, h, wp.rot, wp.pivot[0], wp.pivot[1]);
     if (wp.dx || wp.dy) g = shiftGrid(g, w, h, wp.dx, wp.dy);
     return { partId: part.id, layerId: part.layerId, grid: g };
   });
+}
+
+/** A part is hidden on a frame when its own pose or any ancestor's pose says so. */
+export function isHidden(rig: Rig, frameId: string, partId: string): boolean {
+  for (let id: string | undefined = partId; id; id = rig.parts.find((p) => p.id === id)?.parentId) if (rig.poses[frameId]?.[id]?.hidden) return true;
+  return false;
 }

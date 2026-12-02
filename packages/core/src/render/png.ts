@@ -63,8 +63,8 @@ function chunk(type: string, body: Uint8Array): Uint8Array {
 }
 
 /**
- * Decode an 8-bit, non-interlaced PNG (gray, gray+alpha, RGB, RGBA, palette) into RGBA.
- * Other variants throw; convert those in the browser before upload.
+ * Decode a non-interlaced PNG into RGBA: gray, gray+alpha, RGB, RGBA (8/16-bit) and gray/palette
+ * at 1/2/4/8 bits (pixel-art sprites are often 4-bit palette PNGs). Interlaced files throw.
  */
 export function decodePng(bytes: Uint8Array): Image {
   for (let i = 0; i < 8; i++) if (bytes[i] !== SIG[i]) throw new Error("not a PNG");
@@ -89,9 +89,10 @@ export function decodePng(bytes: Uint8Array): Image {
     else if (type === "IEND") break;
     off += len + 12;
   }
-  if (depth !== 8 || interlace !== 0) throw new Error(`unsupported PNG (depth ${depth}, interlace ${interlace})`);
+  if (interlace !== 0) throw new Error("unsupported PNG (interlaced)");
   const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
   if (!channels) throw new Error(`unsupported PNG color type ${colorType}`);
+  if (![1, 2, 4, 8, 16].includes(depth) || (depth < 8 && colorType !== 0 && colorType !== 3) || (depth === 16 && colorType === 3)) throw new Error(`unsupported PNG (depth ${depth}, color type ${colorType})`);
 
   const total = idat.reduce((n, c) => n + c.length, 0);
   const z = new Uint8Array(total);
@@ -99,15 +100,17 @@ export function decodePng(bytes: Uint8Array): Image {
   for (const c of idat) { z.set(c, p); p += c.length; }
   const raw = unzlibSync(z);
 
-  const stride = w * channels;
+  const bits = channels * depth;
+  const bpp = Math.max(1, bits >> 3); // filter distance in bytes
+  const stride = Math.ceil((w * bits) / 8);
   const px = new Uint8Array(stride * h);
   for (let y = 0; y < h; y++) {
     const filter = raw[y * (stride + 1)]!;
     const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
     for (let x = 0; x < stride; x++) {
-      const a = x >= channels ? px[y * stride + x - channels]! : 0;
+      const a = x >= bpp ? px[y * stride + x - bpp]! : 0;
       const b = y > 0 ? px[(y - 1) * stride + x]! : 0;
-      const c = x >= channels && y > 0 ? px[(y - 1) * stride + x - channels]! : 0;
+      const c = x >= bpp && y > 0 ? px[(y - 1) * stride + x - bpp]! : 0;
       let v = line[x]!;
       if (filter === 1) v += a;
       else if (filter === 2) v += b;
@@ -120,20 +123,28 @@ export function decodePng(bytes: Uint8Array): Image {
     }
   }
 
+  // Sample k of pixel (x,y) as an 8-bit value (low depths are scaled for gray, kept raw for palette indices).
+  const sample = (x: number, y: number, k: number): number => {
+    if (depth === 8) return px[y * stride + x * channels + k]!;
+    if (depth === 16) return px[y * stride + (x * channels + k) * 2]!;
+    const bit = x * depth, v = (px[y * stride + (bit >> 3)]! >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+    return colorType === 3 ? v : Math.round((v * 255) / ((1 << depth) - 1));
+  };
   const data = new Uint8ClampedArray(w * h * 4);
-  for (let i = 0; i < w * h; i++) {
-    const s = i * channels, o = i * 4;
-    if (colorType === 6) data.set(px.subarray(s, s + 4), o);
-    else if (colorType === 2) { data[o] = px[s]!; data[o + 1] = px[s + 1]!; data[o + 2] = px[s + 2]!; data[o + 3] = 255; }
-    else if (colorType === 0) { data[o] = data[o + 1] = data[o + 2] = px[s]!; data[o + 3] = 255; }
-    else if (colorType === 4) { data[o] = data[o + 1] = data[o + 2] = px[s]!; data[o + 3] = px[s + 1]!; }
-    else {
-      const idx = px[s]!;
-      data[o] = plte?.[idx * 3] ?? 0;
-      data[o + 1] = plte?.[idx * 3 + 1] ?? 0;
-      data[o + 2] = plte?.[idx * 3 + 2] ?? 0;
-      data[o + 3] = trns && idx < trns.length ? trns[idx]! : 255;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const o = (y * w + x) * 4;
+      if (colorType === 6) for (let k = 0; k < 4; k++) data[o + k] = sample(x, y, k);
+      else if (colorType === 2) { data[o] = sample(x, y, 0); data[o + 1] = sample(x, y, 1); data[o + 2] = sample(x, y, 2); data[o + 3] = 255; }
+      else if (colorType === 0) { data[o] = data[o + 1] = data[o + 2] = sample(x, y, 0); data[o + 3] = 255; }
+      else if (colorType === 4) { data[o] = data[o + 1] = data[o + 2] = sample(x, y, 0); data[o + 3] = sample(x, y, 1); }
+      else {
+        const idx = sample(x, y, 0);
+        data[o] = plte?.[idx * 3] ?? 0;
+        data[o + 1] = plte?.[idx * 3 + 1] ?? 0;
+        data[o + 2] = plte?.[idx * 3 + 2] ?? 0;
+        data[o + 3] = trns && idx < trns.length ? trns[idx]! : 255;
+      }
     }
-  }
   return { width: w, height: h, data };
 }

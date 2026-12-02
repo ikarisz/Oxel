@@ -137,6 +137,30 @@ describe("smart ops", () => {
     return { host, red };
   }
 
+  it("restyle merges noisy shades into one material ramp and lights it from the top-left", async () => {
+    const host = new LocalHost(emptyDocument("doc_r"));
+    // a noisy yellow disc (3 near-identical yellows, like a pixelized painting) with a dark outline and a white glint
+    await must(host, "create_sprite", { width: 24, height: 24, palette: ["#1a1410", "#f3d67c", "#e8cc70", "#f8dc88", "#ffffff"] });
+    await must(host, "layer_add", { name: "base" });
+    const ops: unknown[] = [{ op: "ellipse", region: { x: 3, y: 3, w: 18, h: 18 }, color: 1, filled: true }, { op: "ellipse", region: { x: 4, y: 4, w: 16, h: 16 }, color: 2, filled: true }];
+    for (let k = 0; k < 40; k++) ops.push({ op: "px", at: [[5 + ((k * 7) % 14), 5 + ((k * 11) % 14)]], color: 3 + (k % 2) });
+    ops.push({ op: "px", at: [[9, 8]], color: 5 });
+    await must(host, "draw", { layer: "base", ops });
+    const r = txt(await must(host, "restyle", { layer: "base" }));
+    expect(r).toMatch(/mat1: from \[[234,]+\]/);
+    expect(r).toContain("kept [1,5]");
+    const s = host.doc.sprite!;
+    const ramp = s.palette.ramps.find((x) => x.name === "mat1")!.indices;
+    const g = grid(host, "base");
+    const step = (x: number, y: number) => ramp.indexOf(g[y * 24 + x]!);
+    expect(step(7, 7)).toBeGreaterThan(step(17, 17)); // lit top-left, shadow bottom-right
+    expect(g[8 * 24 + 9]).toBe(5); // glint kept
+    // yellow shadows go warm (orange), not green
+    const [r0, g0, b0] = [s.palette.colors[ramp[0]!]! >>> 24, (s.palette.colors[ramp[0]!]! >>> 16) & 255, (s.palette.colors[ramp[0]!]! >>> 8) & 255];
+    expect(r0).toBeGreaterThan(g0);
+    expect(g0).toBeGreaterThan(b0);
+  });
+
   it("auto_outline wraps the silhouette, selout uses the darkest ramp color", async () => {
     const { host, red } = await blob();
     await must(host, "auto_outline", { source: ["base"], target: "line", color: 1 });
@@ -170,10 +194,13 @@ describe("smart ops", () => {
     expect(new Set(Array.from(grid(host, "base")).filter(Boolean))).toEqual(new Set([red[1]]));
     await must(host, "recolor", { layers: ["base"], map: { [String(red[1])]: 2 } });
     expect(new Set(Array.from(grid(host, "base")).filter(Boolean))).toEqual(new Set([2]));
-    await must(host, "draw", { layer: "d", ops: [{ op: "rect", region: { x: 8, y: 0, w: 5, h: 5 }, color: 1, filled: true }, { op: "px", at: [[10, 2]], color: 2 }] });
+    // a near-shade speck is noise; a white glint in black is a feature and stays
+    await must(host, "draw", { layer: "d", ops: [{ op: "rect", region: { x: 8, y: 0, w: 5, h: 5 }, color: red[2]!, filled: true }, { op: "px", at: [[10, 2]], color: red[1]! }, { op: "rect", region: { x: 8, y: 8, w: 5, h: 5 }, color: 1, filled: true }, { op: "px", at: [[10, 10]], color: 2 }] });
     const c = await must(host, "cleanup", { layer: "d", rules: ["orphans"] });
     expect(txt(c)).toContain("orphans");
-    expect(grid(host, "d")[2 * 16 + 10]).toBe(1);
+    expect(txt(c)).toContain("kept 1 contrasting");
+    expect(grid(host, "d")[2 * 16 + 10]).toBe(red[2]);
+    expect(grid(host, "d")[10 * 16 + 10]).toBe(2);
   });
 });
 
@@ -247,6 +274,108 @@ describe("animation", () => {
     expect(mr).toMatch(/f1|frame/);
   });
 
+  it("split_layer cuts a part out exactly; hop6 + identity check keep it on-model", async () => {
+    const host = await setup(24, 24);
+    await must(host, "layer_add", { name: "body" });
+    // a blob body with an "ear" sticking up from it
+    await must(host, "draw", { layer: "body", ops: [{ op: "rect", region: { x: 8, y: 10, w: 8, h: 10 }, color: 3, filled: true }, { op: "rect", region: { x: 10, y: 5, w: 2, h: 5 }, color: 1, filled: true }] });
+    const before = count(grid(host, "body"));
+    const r = txt(await must(host, "split_layer", { from: "body", name: "ear", region: { x: 10, y: 5, w: 2, h: 5 } }));
+    expect(r).toContain("10 px");
+    expect(count(grid(host, "ear"))).toBe(10);
+    expect(count(grid(host, "body"))).toBe(before - 10);
+    expect((await run(host, "split_layer", { from: "body", name: "none", region: { x: 0, y: 0, w: 2, h: 2 } })).isError).toBe(true);
+    // seed keeps only the connected blob
+    await must(host, "split_layer", { from: "body", name: "copy", colors: [3], seed: [9, 12], mode: "copy" });
+    expect(count(grid(host, "copy"))).toBe(80);
+    await must(host, "layer_remove", { layer: "copy" });
+    await must(host, "rig_define", { parts: [{ name: "body", layer: "body", pivot: [12, 19] }, { name: "ear", layer: "ear", pivot: [11, 10], parent: "body" }] });
+    await must(host, "motion_template", { template: "hop6", parts: { body: "body", earF: "ear" } });
+    const s = host.doc.sprite!;
+    expect(s.frames).toHaveLength(7);
+    expect(s.tags.find((t) => t.name === "hop")).toMatchObject({ from: 1, to: 6 });
+    expect(s.frames.slice(1).map((f) => f.durationMs)).toEqual([120, 70, 90, 90, 70, 120]);
+    await must(host, "rig_bake", {});
+    // the body is higher at the peak (frame 3) than in the crouch (frame 1)
+    const top = (g: ArrayLike<number>) => { for (let p = 0; p < g.length; p++) if (g[p]) return Math.floor(p / 24); return -1; };
+    expect(top(grid(host, "body", 3))).toBeLessThan(top(grid(host, "body", 1)));
+    expect(txt(await must(host, "motion_report", { tag: "hop" }))).not.toContain("not in the rest frame");
+    // an invented detail in a new color is flagged
+    await must(host, "draw", { layer: "body", frame: 2, ops: [{ op: "rect", region: { x: 9, y: 12, w: 5, h: 4 }, color: 6, filled: true }] });
+    expect(txt(await must(host, "motion_report", { tag: "hop" }))).toContain("frame 2:");
+  });
+
+  it("canvas_resize (center) moves pixels and rig pivots together", async () => {
+    const host = await stickman();
+    const s = host.doc.sprite!;
+    const before = s.rig!.parts.find((p) => p.name === "head")!.pivot;
+    const px = grid(host, "body").findIndex(Boolean);
+    expect(txt(await must(host, "canvas_resize", { width: s.width + 8, height: s.height + 4 }))).toContain("moved by 4,2");
+    expect(s.rig!.parts.find((p) => p.name === "head")!.pivot).toEqual([before[0] + 4, before[1] + 2]);
+    const W = s.width, old = W - 8;
+    expect(grid(host, "body").findIndex(Boolean)).toBe((Math.floor(px / old) + 2) * W + (px % old) + 4);
+  });
+
+  it("acting templates: pickup8 shows the item from the grab frame, keeps it upright; feet stay planted", async () => {
+    const host = await setup(32, 32);
+    for (const l of ["body", "arm", "foot", "item"]) await must(host, "layer_add", { name: l });
+    await must(host, "draw", { layer: "body", ops: [{ op: "rect", region: { x: 10, y: 8, w: 12, h: 18 }, color: 3, filled: true }] });
+    await must(host, "draw", { layer: "arm", ops: [{ op: "rect", region: { x: 18, y: 14, w: 2, h: 7 }, color: 4, filled: true }] });
+    await must(host, "draw", { layer: "foot", ops: [{ op: "rect", region: { x: 12, y: 26, w: 8, h: 2 }, color: 1, filled: true }] });
+    await must(host, "draw", { layer: "item", ops: [{ op: "rect", region: { x: 18, y: 21, w: 3, h: 3 }, color: 7, filled: true }] });
+    await must(host, "rig_define", { parts: [
+      { name: "body", layer: "body", pivot: [16, 26] }, { name: "arm", layer: "arm", pivot: [19, 14], parent: "body" },
+      { name: "item", layer: "item", pivot: [19, 21], parent: "arm" }, { name: "foot", layer: "foot", pivot: [16, 27] }] });
+    await must(host, "motion_template", { template: "pickup8", parts: { body: "body", armF: "arm", item: "item", legF: "foot" } });
+    const s = host.doc.sprite!;
+    expect(s.tags.find((t) => t.name === "pickup")).toMatchObject({ from: 1, to: 8 });
+    const bake = txt(await must(host, "rig_bake", {}));
+    expect(bake).not.toContain("WARNING");
+    expect([1, 2, 3].map((f) => count(grid(host, "item", f)))).toEqual([0, 0, 0]);
+    expect(count(grid(host, "item", 4))).toBe(9); // upright 3x3, not rotated with the arm
+    for (let f = 1; f <= 8; f++) expect(grid(host, "foot", f)).toEqual(grid(host, "foot", 0));
+    // waddle / dash / carry / cast apply on the same rig; cast hides the item
+    for (const template of ["waddle8", "dash8", "carry8", "cast8"]) await must(host, "motion_template", { template, startFrame: s.frames.length, parts: { body: "body", armF: "arm", item: "item", legF: "foot" } });
+    await must(host, "rig_bake", {});
+    const cast = s.tags.find((t) => t.name === "cast")!;
+    expect(count(grid(host, "item", cast.from + 4))).toBe(0);
+    const carry = s.tags.find((t) => t.name === "carry")!;
+    expect(count(grid(host, "item", carry.from))).toBe(9);
+  });
+
+  it("gallop8: four-legged bound, legs reach and gather, two airborne frames", async () => {
+    const host = await setup(40, 32);
+    for (const l of ["body", "fore", "hind"]) await must(host, "layer_add", { name: l });
+    await must(host, "draw", { layer: "body", ops: [{ op: "rect", region: { x: 8, y: 12, w: 22, h: 8 }, color: 3, filled: true }] });
+    await must(host, "draw", { layer: "fore", ops: [{ op: "rect", region: { x: 26, y: 18, w: 2, h: 8 }, color: 4, filled: true }] });
+    await must(host, "draw", { layer: "hind", ops: [{ op: "rect", region: { x: 10, y: 18, w: 2, h: 8 }, color: 4, filled: true }] });
+    await must(host, "rig_define", { parts: [{ name: "body", layer: "body", pivot: [19, 19] }, { name: "fore", layer: "fore", pivot: [27, 19], parent: "body" }, { name: "hind", layer: "hind", pivot: [11, 19], parent: "body" }] });
+    await must(host, "motion_template", { template: "gallop8", parts: { body: "body", armF: "fore", legF: "hind" } });
+    await must(host, "rig_bake", {});
+    const s = host.doc.sprite!;
+    expect(s.tags.find((t) => t.name === "gallop")).toMatchObject({ from: 1, to: 8 });
+    const low = (f: number) => { let y = -1; for (const l of ["body", "fore", "hind"]) grid(host, l, f).forEach((v, p) => { if (v) y = Math.max(y, Math.floor(p / 40)); }); return y; };
+    const rest = low(0);
+    expect(low(1)).toBe(rest - 2); // extended flight
+    expect(low(5)).toBe(rest - 1); // gathered suspension
+    expect(low(3)).toBe(rest);
+    const cx = (l: string, f: number) => { const xs: number[] = []; grid(host, l, f).forEach((v, p) => { if (v) xs.push(p % 40); }); return xs.reduce((a, b) => a + b, 0) / xs.length; };
+    expect(cx("fore", 1)).toBeGreaterThan(cx("fore", 5)); // front legs reach forward, then tuck back
+    expect(cx("hind", 1)).toBeLessThan(cx("hind", 5)); // hind legs pushed back, then gathered forward
+  });
+
+  it("rig_bake warns about pixel boil (big part, small changing angles)", async () => {
+    const host = await setup(32, 32);
+    await must(host, "layer_add", { name: "body" });
+    await must(host, "draw", { layer: "body", ops: [{ op: "rect", region: { x: 6, y: 6, w: 20, h: 20 }, color: 3, filled: true }] });
+    await must(host, "rig_define", { parts: [{ name: "body", layer: "body", pivot: [16, 26] }] });
+    await must(host, "frame_add", { copyFrom: 0, count: 2 });
+    await must(host, "rig_pose", { frames: [1], poses: { body: { rot: 3 } } });
+    await must(host, "rig_pose", { frames: [2], poses: { body: { rot: -3 } } });
+    await must(host, "tag_set", { name: "sway", from: 1, to: 2 });
+    expect(txt(await must(host, "rig_bake", {}))).toContain("pixel boil");
+  });
+
   it("rig_pose + inbetween interpolate", async () => {
     const host = await stickman();
     await must(host, "frame_add", { copyFrom: 0, count: 2 });
@@ -287,9 +416,40 @@ describe("reference + lighting + workflow", () => {
     const g = grid(host, "sketch");
     expect(g[0]).toBe(0); // background removed
     expect(g[8 * 16 + 8]).not.toBe(0);
+    // compare against a reference really uses the reference (regression: zod union dropped `ref`)
+    const cmp = await must(host, "compare", { a: {}, b: { ref: "ref_1" } });
+    expect(txt(cmp)).toContain("reference ref_1");
     await must(host, "place_reference_layer", { ref: "ref_1" });
     expect(host.doc.sprite!.layers[0]!.role).toBe("reference");
     expect(host.doc.sprite!.layers[0]!.locked).toBe(true);
+  });
+
+  it("pixelize_reference maps each color to its own palette slot (no index shift)", async () => {
+    const host = new LocalHost(emptyDocument("doc_px"));
+    await must(host, "create_sprite", { width: 4, height: 1, palette: ["#000000", "#ff0000", "#00ff00", "#0000ff"] });
+    await must(host, "layer_add", { name: "base" });
+    const data = new Uint8ClampedArray(4 * 4);
+    [[0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255]].forEach((c, i) => data.set([...c, 255], i * 4));
+    host.refs.set("ref_c", { name: "colors", image: { width: 4, height: 1, data } });
+    await must(host, "pixelize_reference", { ref: "ref_c", layer: "base", width: 4, height: 1, method: "nearest" });
+    expect([...grid(host, "base")]).toEqual([1, 2, 3, 4]);
+  });
+
+  it("analyze_reference crops padded pixel art to a blueprint and clusters painted art", async () => {
+    const host = await setup();
+    const w = 96, data = new Uint8ClampedArray(w * w * 4);
+    for (let y = 40; y < 50; y++) for (let x = 30; x < 36; x++) data.set([x === 30 ? 0 : 250, 200, 40, 255], (y * w + x) * 4);
+    host.refs.set("pad", { name: "pad", image: { width: w, height: w, data } });
+    const rep = JSON.parse(txt(await must(host, "analyze_reference", { ref: "pad" }))) as { rows: string[]; rowsOrigin: number[] };
+    expect(rep.rowsOrigin).toEqual([30, 40]);
+    expect(rep.rows).toHaveLength(10);
+    expect(rep.rows[0]).toHaveLength(6);
+    const art = new Uint8ClampedArray(200 * 200 * 4);
+    for (let p = 0; p < 200 * 200; p++) art.set([(p * 7) % 256, (p * 13) % 256, (p * 3) % 256, 255], p * 4);
+    host.refs.set("art", { name: "art", image: { width: 200, height: 200, data: art } });
+    const a = JSON.parse(txt(await must(host, "analyze_reference", { ref: "art" }))) as { palette: string[]; note: string };
+    expect(a.palette.length).toBeLessThanOrEqual(16);
+    expect(a.note).toContain("Not pixel art");
   });
 
   it("fx_generate draws frames along a ramp; normal_map + light_preview return images", async () => {

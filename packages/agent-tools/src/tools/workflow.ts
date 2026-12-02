@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { promptSection } from "../prompts/system";
 import { defineTool, ok, text, ToolError } from "../registry";
 
 export const checkpoint = defineTool({
@@ -53,3 +54,17 @@ export const askUser = defineTool({
 });
 
 export const workflowTools = [checkpoint, revert, setStatus, askUser];
+
+export const guide = defineTool({
+  name: "guide",
+  group: "workflow",
+  description:
+    "Oxel's working method for agents connected over MCP (the in-app agent already has it). Call once before drawing: topic 'all' (default) = how to work + playbooks (exact reference recreation, editing user art, animating a character from a reference, run cycles, tiles, FX) + quality checklist.",
+  input: z.object({ topic: z.enum(["all", "workflow", "playbooks", "checklist"]).default("all") }),
+  mutates: false,
+  run(_host, i) {
+    const map = { workflow: ["How you work", "Precision"], playbooks: ["Playbooks"], checklist: ["Quality checklist (go through it before you finish)"] } as const;
+    const heads = i.topic === "all" ? [...map.workflow, ...map.playbooks, ...map.checklist] : map[i.topic];
+    return ok(text(heads.map(promptSection).filter(Boolean).join(`\n\n`)));
+  },
+});

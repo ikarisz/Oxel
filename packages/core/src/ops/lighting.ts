@@ -99,7 +99,7 @@ export function noise2(x: number, y: number, seed: number): number {
   return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 }
 
-export type FxKind = "burst" | "slash" | "smoke" | "spark" | "glow" | "magic-circle";
+export type FxKind = "burst" | "slash" | "smoke" | "spark" | "glow" | "magic-circle" | "bolt";
 
 /**
  * Procedural FX frame: returns ramp positions (0 = empty, 1..n = ramp index+1, n = brightest)
@@ -157,6 +157,35 @@ export function fxFrame(kind: FxKind, w: number, h: number, f: number, frames: n
       const k = (a - (sweep - span)) / span; // 0 tail → 1 head
       const thick = Math.max(1, R * 0.28 * Math.sin(k * Math.PI) * (1 - t * 0.5));
       for (let d = 0; d < thick; d++) put(cx + Math.cos(a) * (R * 0.85 - d), cy + Math.sin(a) * (R * 0.85 - d), (0.4 + 0.6 * k) * (1 - d / (thick + 1)) * (1 - t * 0.4));
+    }
+  }
+  if (kind === "bolt") {
+    // Lightning left → right: jagged polyline (new path every frame = flicker), bright 1px core,
+    // dimmer 1px glow above/below, short forks. Strikes fast, holds, fades.
+    let s = seed * 9973 + f * 131;
+    const rand = () => ((s = Math.imul(s ^ (s >>> 15), 2654435761) + 1) >>> 0) / 4294967296;
+    const reach = Math.min(1, (t + 0.25) / 0.45);
+    const life = t < 0.75 ? 1 : Math.max(0, (1 - t) / 0.25 + 0.2);
+    const line = (x0: number, y0: number, x1: number, y1: number, lv: number, glow: boolean) => {
+      const n = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+      for (let k = 0; k <= n; k++) {
+        const x = Math.round(x0 + ((x1 - x0) * k) / n), y = Math.round(y0 + ((y1 - y0) * k) / n);
+        if (glow) { put(x, y - 1, lv * 0.5); put(x, y + 1, lv * 0.5); }
+        put(x, y, lv);
+      }
+    };
+    const amp = Math.max(2, h * 0.38);
+    let x = 0, y = Math.round(cy);
+    const end = Math.round((w - 1) * reach);
+    while (x < end) {
+      const nx = Math.min(end, x + 3 + Math.floor(rand() * 5));
+      const ny = Math.round(cy + (rand() * 2 - 1) * amp);
+      line(x, y, nx, ny, life, true);
+      if (rand() < 0.3) {
+        const fx = nx + 3 + Math.floor(rand() * 4), fy = ny + Math.round((rand() < 0.5 ? -1 : 1) * (2 + rand() * amp * 0.6));
+        line(nx, ny, fx, fy, life * 0.6, false);
+      }
+      x = nx; y = ny;
     }
   }
   if (kind === "spark") {

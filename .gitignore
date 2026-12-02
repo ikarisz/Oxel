@@ -22,3 +22,6 @@ docs/PROGRESS.md
 docs/AI-TOOLS.md
 .claude/
 examples/
+
+# Local eval (copyrighted reference images, outputs)
+eval/

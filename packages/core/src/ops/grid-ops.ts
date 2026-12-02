@@ -2,7 +2,9 @@
  * Operations on value grids (palette indices or packed colors; 0 = empty), size w×h, row-major.
  * They return new arrays and never touch the document — tools turn results into cel.patch commands.
  */
-import type { Ramp } from "../model/types";
+import { labDist2, rgbToOklab } from "../color/oklab";
+import { unpack } from "../model/color";
+import type { Color, Ramp } from "../model/types";
 
 export type Grid = Uint8Array | Uint32Array;
 export type Dir = [number, number];
@@ -144,16 +146,23 @@ export function ditherFill(mask: ArrayLike<number>, w: number, h: number, from: 
 export interface CleanupReport {
   grid: Grid;
   fixed: { rule: string; at: [number, number] }[];
+  /** High-contrast lone pixels kept as features (only when a palette is given). */
+  kept?: [number, number][];
 }
 
 /**
  * Cleanup rules:
  * - orphans: single pixels whose 8 neighbors all differ → replaced with the most common neighbor value
  * - doubles: L-corner pixels in 1px lines (pixel-perfect pass) → set to the surrounding background
+ * With `palette` (indexed grids), a lone pixel that contrasts strongly with the color that would replace it
+ * is kept as a deliberate feature (pupil, eye glint, button, freckle) instead of being smoothed away.
  */
-export function cleanupGrid(g: Grid, w: number, h: number, rules: ("orphans" | "doubles")[]): CleanupReport {
+export function cleanupGrid(g: Grid, w: number, h: number, rules: ("orphans" | "doubles")[], opts: { palette?: Color[] } = {}): CleanupReport {
   const out = g.slice() as Grid;
   const fixed: CleanupReport["fixed"] = [];
+  const kept: [number, number][] = [];
+  const labs = opts.palette?.map((c) => { const [r, gg, b] = unpack(c); return rgbToOklab(r, gg, b); });
+  const contrast = (a: number, b: number) => (labs?.[a] && labs[b] ? Math.sqrt(labDist2(labs[a]!, labs[b]!)) : 0);
   const at = (a: Grid, x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? a[y * w + x]! : 0);
   if (rules.includes("orphans")) {
     for (let y = 0; y < h; y++)
@@ -171,6 +180,7 @@ export function cleanupGrid(g: Grid, w: number, h: number, rules: ("orphans" | "
         const best = [...counts].sort((a, b) => b[1] - a[1])[0]![0];
         // Isolated pixels on empty background are usually intentional (sparkles, eyes) unless crowded.
         if (best === 0 && (counts.get(0) ?? 0) >= 7) continue;
+        if (best !== 0 && contrast(v, best) > 0.3) { kept.push([x, y]); continue; }
         out[y * w + x] = best;
         fixed.push({ rule: "orphans", at: [x, y] });
       }
@@ -197,7 +207,7 @@ export function cleanupGrid(g: Grid, w: number, h: number, rules: ("orphans" | "
         fixed.push({ rule: "doubles", at: [x, y] });
       }
   }
-  return { grid: out, fixed };
+  return { grid: out, fixed, kept };
 }
 
 export function recolorGrid(g: Grid, map: Map<number, number>): Grid {

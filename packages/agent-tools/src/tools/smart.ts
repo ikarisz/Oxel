@@ -1,5 +1,13 @@
 import {
+  autoKeep,
   cleanupGrid,
+  groupMaterials,
+  hueShiftRamp,
+  lightness,
+  newId,
+  parseHex,
+  reshadeGrid,
+  toHex,
   ditherFill,
   heightFromSilhouette,
   LIGHT_DIRS,
@@ -204,7 +212,7 @@ export const dither = defineTool({
 export const cleanup = defineTool({
   name: "cleanup",
   group: "smart",
-  description: "Fix common pixel-art defects on a layer: orphans (isolated single pixels), doubles (L-shaped corners in 1px lines → pixel-perfect). Reports each fix.",
+  description: "Fix common pixel-art defects on a layer: orphans (isolated single pixels of a near color = noise), doubles (L-shaped corners in 1px lines → pixel-perfect). Lone pixels that contrast strongly with their surroundings (pupils, eye glints, buttons) are kept and listed. Reports each fix; view afterwards.",
   input: z.object({ layer: LayerRef, frames: Frames, rules: z.array(z.enum(["orphans", "doubles"])).default(["orphans", "doubles"]), preview: Preview }),
   mutates: true,
   run(host, i) {
@@ -213,8 +221,9 @@ export const cleanup = defineTool({
     const fixes: string[] = [];
     const edits = frameList(s, i.frames).map((f, n) => {
       const before = readGrid(s, l.id, f.id);
-      const rep = cleanupGrid(before, s.width, s.height, i.rules);
+      const rep = cleanupGrid(before, s.width, s.height, i.rules, s.colorMode === "indexed" ? { palette: s.palette.colors } : {});
       for (const x of rep.fixed.slice(0, 20)) fixes.push(`f${n} ${x.rule} @${x.at[0]},${x.at[1]}`);
+      if (rep.kept?.length) fixes.push(`f${n} kept ${rep.kept.length} contrasting lone px as features @${rep.kept.slice(0, 8).map((a) => a.join(",")).join(" ")}`);
       return { layer: l, frameId: f.id, before, after: rep.grid };
     });
     const out = commitGrids(host, `cleanup ${l.name}`, edits, i.preview !== false);
@@ -269,4 +278,63 @@ export const rampShift = defineTool({
   },
 });
 
-export const smartTools = [autoOutline, shade, dither, cleanup, recolor, rampShift];
+export const restyle = defineTool({
+  name: "restyle",
+  group: "smart",
+  description:
+    "Clean up color and shading in one step (indexed). Groups the layer's colors into materials (same surface in light and shadow: e.g. 6 noisy yellows → 'fur'), builds one hue-shifted ramp per material (shadows cool, highlights warm), and reshades every material pixel from a volume estimate with ONE light: each area enclosed by kept lines (outlines, inner lines) shades as its own rounded form. Kept colors (default: near-black lines, white glints) are untouched. Use after pixelize_reference / on muddy or pillow-shaded art, before auto_outline selout. Check the report: if two materials merged wrongly (e.g. red cheeks into orange fur) pass materials explicitly or lower threshold.",
+  input: z.object({
+    layer: LayerRef,
+    frames: Frames,
+    materials: z.array(z.object({ name: z.string(), colors: z.array(z.number().int().min(1).max(255)).min(1), base: ColorValue.optional() })).optional().describe("Explicit grouping (palette indices). Unlisted colors are left as they are."),
+    keep: z.array(z.number().int().min(1).max(255)).optional().describe("Colors never changed (default: auto, darks < L0.32 and near-white)"),
+    threshold: z.number().min(0.02).max(0.3).default(0.09),
+    light: Light.default("top-left"),
+    steps: z.number().int().min(3).max(6).default(5),
+    hueShift: z.number().min(0).max(30).default(14),
+    contrast: z.number().min(0.3).max(1.5).default(1),
+    preview: Preview,
+  }),
+  mutates: true,
+  run(host, i) {
+    const s = sprite(host);
+    rgbaOnly(s, "restyle");
+    const l = drawableLayer(s, i.layer);
+    const fs = frameList(s, i.frames);
+    const g0 = readGrid(s, l.id, fs[0]!.id);
+    const used = [...new Set(g0)].filter((v) => v);
+    const keep = new Set(i.keep ?? autoKeep(s.palette.colors, used));
+    const mats = i.materials
+      ? i.materials.map((m) => ({ name: m.name, indices: m.colors, base: m.base !== undefined ? (typeof m.base === "number" ? s.palette.colors[m.base]! : parseHex(m.base)) : groupMaterials(g0.map((v) => (m.colors.includes(v) ? v : 0)) as Grid, s.palette.colors, keep, 1)[0]?.base ?? s.palette.colors[m.colors[0]!]!, pixels: 0 }))
+      : groupMaterials(g0, s.palette.colors, keep, i.threshold).map((m, k) => ({ ...m, name: `mat${k + 1}` }));
+    const colors = [...s.palette.colors];
+    const rampsOut = [...s.palette.ramps];
+    const rampOf = new Map<number, number[]>();
+    const lines: string[] = [];
+    for (const m of mats) {
+      const cs = hueShiftRamp(m.base, i.steps, i.hueShift, 0.12);
+      const idx = cs.map((c) => {
+        const at = colors.indexOf(c, 1);
+        if (at > 0) return at;
+        colors.push(c);
+        return colors.length - 1;
+      });
+      for (const v of m.indices) rampOf.set(v, idx);
+      rampsOut.push({ id: newId("rmp"), name: m.name, indices: idx });
+      lines.push(`${m.name}: from [${m.indices.join(",")}] base ${toHex(m.base)} → ramp ${idx.map((x, n) => `${x}=${toHex(cs[n]!)}`).join(" ")}`);
+    }
+    if (colors.length > 256) throw new ToolError("Palette would exceed 256 colors.");
+    host.apply([{ t: "palette.set", colors }, { t: "palette.ramps", ramps: rampsOut }], "restyle ramps");
+    const light = lightDir(i.light);
+    const boundary = new Set([...keep].filter((v) => lightness(s.palette.colors[v]!) < 0.45)); // dark lines split forms; glints and props do not
+    const edits = fs.map((f) => {
+      const before = readGrid(s, l.id, f.id);
+      return { layer: l, frameId: f.id, before, after: reshadeGrid(before, s.width, s.height, { light: [light[0], light[1]], keep, boundary, rampOf, contrast: i.contrast }) };
+    });
+    const out = commitGrids(host, `restyle ${l.name}`, edits, i.preview !== false);
+    out.push(text(`kept [${[...keep].join(",")}]\n${lines.join(`\n`)}`));
+    return ok(...out);
+  },
+});
+
+export const smartTools = [autoOutline, shade, dither, cleanup, recolor, rampShift, restyle];

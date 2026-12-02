@@ -153,7 +153,7 @@ export const pixelizeReference = defineTool({
     const f = frame(s, i.frame);
     let img = await refImage(host, i.ref);
     if (i.region) img = crop(img, i.region.x, i.region.y, i.region.w, i.region.h);
-    const idx = pixelize(img, s.palette.colors.slice(1), { width: i.width, height: i.height, fit: i.fit, method: i.method, dither: i.dither, removeBackground: i.removeBackground });
+    const idx = pixelize(img, s.palette.colors, { width: i.width, height: i.height, fit: i.fit, method: i.method, dither: i.dither, removeBackground: i.removeBackground });
     const before = readGrid(s, l.id, f.id);
     const after = before.slice() as Grid;
     const [ox, oy] = [Math.round(i.origin[0]), Math.round(i.origin[1])];
@@ -180,7 +180,7 @@ export const placeReferenceLayer = defineTool({
     if (i.region) img = crop(img, i.region.x, i.region.y, i.region.w, i.region.h);
     const l = makeLayer(i.name, "reference", { opacity: i.opacity, locked: false });
     host.apply([{ t: "layer.add", layer: l, index: 0 }], "add reference layer");
-    const idx = pixelize(img, s.palette.colors.slice(1), { width: s.width, height: s.height, fit: "contain", method: "nearest", dither: "none" });
+    const idx = pixelize(img, s.palette.colors, { width: s.width, height: s.height, fit: "contain", method: "nearest", dither: "none" });
     const before = readGrid(s, l.id, s.frames[0]!.id);
     const out = commitGrids(host, `reference → ${l.name}`, [{ layer: l, frameId: s.frames[0]!.id, before, after: idx }], false);
     host.apply([{ t: "layer.update", id: l.id, patch: { locked: true } }], "lock reference");
@@ -241,39 +241,51 @@ export const analyzeReference = defineTool({
     }
 
     const palette = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([hex, count]) => ({ hex, count }));
+    const bbox = maxX >= 0 ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 } : null;
     const report: Record<string, unknown> = {
       sourceSize: [img.width, img.height],
       detectedScale: det.scale,
       isPixelArt: det.isPixelArt,
       nativeSize: [nw, nh],
-      bbox: maxX >= 0 ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 } : null,
+      bbox,
       distinctColors: palette.length,
-      palette: palette.slice(0, 48),
     };
-
-    if (nw <= 64 && nh <= 64 && palette.length <= CHARS.length) {
-      const sym = new Map<string, string>();
-      const legend: Record<string, string> = {};
-      palette.forEach((p, idx) => {
-        const ch = CHARS[idx]!;
-        sym.set(p.hex, ch);
-        legend[ch] = p.hex;
-      });
-      const rows: string[] = [];
-      for (let y = 0; y < nh; y++) {
-        let row = "";
-        for (let x = 0; x < nw; x++) {
-          const h = hexGrid[y * nw + x]!;
-          row += h === "." ? "." : sym.get(h)!;
-        }
-        rows.push(row);
-      }
-      report.legend = legend;
-      report.rows = rows;
-    } else if (nw > 64 || nh > 64) {
-      report.note = "Native size > 64x64; pass region:{x,y,w,h} to extract an exact 1:1 char-grid for a sub-region.";
+    const painted = !det.isPixelArt && palette.length > CHARS.length;
+    if (painted) {
+      // Painted/anti-aliased art: raw colors are noise. Report clustered colors and the right workflow.
+      report.palette = extractPalette(img, 16).map(toHex);
+      report.note =
+        "Not pixel art. Do NOT copy these colors 1:1 or trace by eye. Workflow: create_sprite at the target size → extract_palette {k:12-16, apply:'replace'} → pixelize_reference onto a 'base' layer (method edge-aware, removeBackground if the background is flat) → view and fix by hand: closed outline, eyes/mouth/cheeks at readable size, merge noise → compare with the reference.";
     } else {
-      report.note = `Too many colors (${palette.length}) for exact char-grid; use extract_palette + pixelize_reference.`;
+      report.palette = palette.slice(0, 48);
+      // Blueprint over the whole image, or over the content bbox when the canvas is padded.
+      const box = nw <= 64 && nh <= 64 ? { x: 0, y: 0, w: nw, h: nh } : bbox && bbox.w <= 64 && bbox.h <= 64 ? bbox : null;
+      if (box && palette.length <= CHARS.length) {
+        const sym = new Map<string, string>();
+        const legend: Record<string, string> = {};
+        palette.forEach((p, idx) => {
+          const ch = CHARS[idx]!;
+          sym.set(p.hex, ch);
+          legend[ch] = p.hex;
+        });
+        const rows: string[] = [];
+        for (let y = box.y; y < box.y + box.h; y++) {
+          let row = "";
+          for (let x = box.x; x < box.x + box.w; x++) {
+            const h = hexGrid[y * nw + x]!;
+            row += h === "." ? "." : sym.get(h)!;
+          }
+          rows.push(row);
+        }
+        report.legend = legend;
+        report.rows = rows;
+        report.rowsOrigin = [box.x, box.y];
+        if (box.x || box.y) report.note = `Rows cover the content bbox only (native canvas ${nw}x${nh}); row 0 col 0 = native pixel ${box.x},${box.y}. paint_grid them at any origin you like.`;
+      } else if (!box) {
+        report.note = "Content is larger than 64x64; pass region:{x,y,w,h} to extract an exact 1:1 char-grid for a sub-region.";
+      } else {
+        report.note = `Too many colors (${palette.length}) for exact char-grid; use extract_palette + pixelize_reference.`;
+      }
     }
 
     const nativeImg: Image = { width: nw, height: nh, data: sampled };

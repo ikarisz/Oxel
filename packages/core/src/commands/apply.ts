@@ -65,6 +65,7 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
         sl.rect.x += ox;
         sl.rect.y += oy;
       }
+      if (s.rig) for (const p of s.rig.parts) p.pivot = [p.pivot[0] + ox, p.pivot[1] + oy];
       return { inverse: { t: "doc.restore", sprite: before } };
     }
 

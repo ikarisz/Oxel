@@ -209,10 +209,10 @@ export const analyze = defineTool({
 export const compare = defineTool({
   name: "compare",
   group: "perception",
-  description: "Compare two frames (or a frame and a reference image) side by side, as a diff (changed pixels in magenta), or overlaid at 50%.",
+  description: "Compare two frames (or a frame and a reference image) side by side, as a diff (changed pixels in magenta), or overlaid at 50%. Against a reference, side mode shows the reference at full display resolution next to your sprite (not shrunk to sprite size), so check proportions, feature placement and colors there.",
   input: z.object({
     a: z.object({ frame: FrameRef.optional(), layers: LayersSel }),
-    b: z.union([z.object({ frame: FrameRef.optional(), layers: LayersSel }), z.object({ ref: z.string() })]),
+    b: z.union([z.object({ ref: z.string() }), z.object({ frame: FrameRef.optional(), layers: LayersSel })]),
     mode: z.enum(["side", "diff", "overlay"]).optional(),
   }),
   mutates: false,
@@ -220,11 +220,35 @@ export const compare = defineTool({
     const s = sprite(host);
     const A = composite(s, frame(s, i.a.frame).id, compositeOpts(s, i.a.layers));
     let B: Image;
+    const mode = i.mode ?? "side";
+    let alignNote = "";
     if ("ref" in i.b) {
       const ref = await host.getReference(i.b.ref);
-      B = fitNearest(ref, s.width, s.height);
+      if (mode === "side") {
+        // Sprite upscaled crisp, reference box-filtered to the same display size: real detail, same framing.
+        const k = Math.max(1, Math.floor(384 / Math.max(s.width, s.height)));
+        const w = s.width * k, h = s.height * k, gap = 8, W = w * 2 + gap;
+        const R = fitBox(ref, w, h);
+        const data = new Uint8ClampedArray(W * h * 4);
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const so = (Math.floor(y / k) * s.width + Math.floor(x / k)) * 4;
+            data.set(A.data.subarray(so, so + 4), (y * W + x) * 4);
+            data.set(R.data.subarray((y * w + x) * 4, (y * w + x) * 4 + 4), (y * W + w + gap + x) * 4);
+          }
+        return ok(text(`left = sprite (${s.width}x${s.height} at ${k}x), right = reference ${i.b.ref} at the same framing`), image(renderForAI({ width: W, height: h, data }, { scale: 1, grid: false })));
+      }
+      // Align by content: place the reference's opaque bbox on the sprite's opaque bbox. If they are the same size
+      // (a 1:1 recreation), pixels line up exactly; otherwise the reference content is box-fitted into that box.
+      const sa = silhouette(A).bbox, sr = silhouette(ref, 16).bbox;
+      B = { width: A.width, height: A.height, data: new Uint8ClampedArray(A.data.length) };
+      if (sa && sr) {
+        const rc = crop(ref, sr.x, sr.y, sr.w, sr.h);
+        const fit = sr.w === sa.w && sr.h === sa.h ? rc : fitBox(rc, sa.w, sa.h);
+        for (let y = 0; y < fit.height; y++) B.data.set(fit.data.subarray(y * fit.width * 4, (y + 1) * fit.width * 4), ((sa.y + y) * A.width + sa.x) * 4);
+        alignNote = sr.w === sa.w && sr.h === sa.h ? " (aligned by content bbox, 1:1)" : ` (reference content ${sr.w}x${sr.h} scaled into sprite content ${sa.w}x${sa.h})`;
+      }
     } else B = composite(s, frame(s, i.b.frame).id, compositeOpts(s, i.b.layers));
-    const mode = i.mode ?? "side";
     const k = Math.min(16, autoScale(s.width * (mode === "side" ? 2 : 1), s.height));
     if (mode === "diff") {
       const d = diffImages(A, B);
@@ -233,7 +257,7 @@ export const compare = defineTool({
         const o = p * 4;
         if (A.data[o] !== B.data[o] || A.data[o + 1] !== B.data[o + 1] || A.data[o + 2] !== B.data[o + 2] || A.data[o + 3] !== B.data[o + 3]) data.set([255, 0, 255, 255], o);
       }
-      return ok(text(`${d.changed} pixels differ${d.bbox ? ` in ${d.bbox.x},${d.bbox.y} ${d.bbox.w}x${d.bbox.h}` : ""}`), image(renderForAI({ width: A.width, height: A.height, data }, { scale: k, grid: k >= 6, coords: k >= 6 })));
+      return ok(text(`${d.changed} pixels differ${d.bbox ? ` in ${d.bbox.x},${d.bbox.y} ${d.bbox.w}x${d.bbox.h}` : ""}${alignNote}`), image(renderForAI({ width: A.width, height: A.height, data }, { scale: k, grid: k >= 6, coords: k >= 6 })));
     }
     if (mode === "overlay") {
       const data = new Uint8ClampedArray(A.data.length);
@@ -249,6 +273,28 @@ export const compare = defineTool({
     return ok(text("left = a, right = b"), image(renderForAI({ width: W, height: s.height, data }, { scale: k, grid: false })));
   },
 });
+
+/** Contain-fit a reference into w×h, averaging each source block (alpha-weighted). For visual comparison only. */
+export function fitBox(img: Image, w: number, h: number): Image {
+  const sc = Math.max(img.width / w, img.height / h);
+  const ox = (img.width - w * sc) / 2, oy = (img.height - h * sc) / 2;
+  const data = new Uint8ClampedArray(w * h * 4);
+  if (sc <= 1) return fitNearest(img, w, h);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, Math.floor(ox + x * sc)), x1 = Math.min(img.width, Math.ceil(ox + (x + 1) * sc));
+      const y0 = Math.max(0, Math.floor(oy + y * sc)), y1 = Math.min(img.height, Math.ceil(oy + (y + 1) * sc));
+      let r = 0, g = 0, b = 0, a = 0, n = 0;
+      for (let sy = y0; sy < y1; sy++)
+        for (let sx = x0; sx < x1; sx++) {
+          const o = (sy * img.width + sx) * 4, al = img.data[o + 3]!;
+          r += img.data[o]! * al; g += img.data[o + 1]! * al; b += img.data[o + 2]! * al; a += al; n++;
+        }
+      if (!n || !a) continue;
+      data.set([r / a, g / a, b / a, a / n], (y * w + x) * 4);
+    }
+  return { width: w, height: h, data };
+}
 
 /** Contain-fit a reference into w×h with nearest sampling (for visual comparison only). */
 export function fitNearest(img: Image, w: number, h: number): Image {
@@ -300,8 +346,9 @@ export const contactSheetTool = defineTool({
 export const motionReportTool = defineTool({
   name: "motion_report",
   group: "perception",
-  description: "Per-frame bbox, centroid, area, baseline and movement for a tag or frames, plus warnings (volume changes, jitter, sliding feet).",
-  input: z.object({ tag: z.string().optional(), frames: z.array(FrameRef).optional(), layers: z.array(LayerRef).optional() }),
+  description:
+    "Per-frame bbox, centroid, area, baseline and movement for a tag or frames, plus warnings (volume changes, jitter, sliding feet). Identity check (default on): every frame is compared with restFrame (default 0) and warns when a frame uses colors the rest drawing never had or its color mix drifts, the usual sign of a redrawn, off-model frame.",
+  input: z.object({ tag: z.string().optional(), frames: z.array(FrameRef).optional(), layers: z.array(LayerRef).optional(), restFrame: FrameRef.optional().describe("Rest/model frame to check identity against (default 0)") }),
   mutates: false,
   run(host, i) {
     const s = sprite(host);
@@ -311,7 +358,9 @@ export const motionReportTool = defineTool({
       if (!t) throw new ToolError(`Tag "${i.tag}" not found.`);
       idx = Array.from({ length: t.to - t.from + 1 }, (_, n) => t.from + n);
     } else idx = (i.frames ?? s.frames.map((_, n) => n)).map((r) => frameIndex(s, frame(s, r)));
-    return ok(text(JSON.stringify(motionReport(s, idx, i.layers ? { layers: i.layers.map((r) => layer(s, r).id) } : {}))));
+    const opts: Parameters<typeof motionReport>[2] = { restFrame: frameIndex(s, frame(s, i.restFrame ?? 0)) };
+    if (i.layers) opts.layers = i.layers.map((r) => layer(s, r).id);
+    return ok(text(JSON.stringify(motionReport(s, idx, opts))));
   },
 });
 

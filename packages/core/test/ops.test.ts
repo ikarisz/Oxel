@@ -125,6 +125,13 @@ describe("grid ops", () => {
     const r = cleanupGrid(o.g, 3, 3, ["orphans"]);
     expect(r.grid[4]).toBe(3);
     expect(r.fixed).toEqual([{ rule: "orphans", at: [1, 1] }]);
+    // with a palette, a dark pupil in a light face is a feature and stays; a near-shade speck is noise and goes
+    const pal = [0, 0x000000ff, 0xf3d67cff, 0xe2c271ff];
+    const eye = grid(["222", "212", "222"]);
+    const ek = cleanupGrid(eye.g, 3, 3, ["orphans"], { palette: pal });
+    expect(ek.grid[4]).toBe(1);
+    expect(ek.kept).toEqual([[1, 1]]);
+    expect(cleanupGrid(grid(["222", "232", "222"]).g, 3, 3, ["orphans"], { palette: pal }).grid[4]).toBe(2);
     const sparkle = grid([".....", ".....", "..5..", ".....", "....."]);
     expect(cleanupGrid(sparkle.g, 5, 5, ["orphans"]).fixed).toEqual([]);
     const l = grid(["1...", "11..", ".11.", "..1."]);
@@ -201,7 +208,7 @@ describe("lighting & fx", () => {
     const lit = lightImage(diffuse, n, [{ pos: [0, 4.5, 4], color: [255, 255, 255], radius: 30 }]);
     expect(lit.data[(4 * 9 + 1) * 4]!).toBeGreaterThan(lit.data[(4 * 9 + 7) * 4]!);
   });
-  it.each(["burst", "slash", "smoke", "spark", "glow", "magic-circle"] as const)("fx %s draws within range", (kind) => {
+  it.each(["burst", "slash", "smoke", "spark", "glow", "magic-circle", "bolt"] as const)("fx %s draws within range", (kind) => {
     let any = 0;
     for (let f = 0; f < 6; f++) {
       const g = fxFrame(kind, 24, 24, f, 6, 4, 3);
