@@ -1,7 +1,0 @@
-ANTHROPIC_API_KEY=
-SUPABASE_SERVICE_ROLE_KEY=
-WS_TICKET_SECRET=
-# only if your Supabase project still uses the legacy HS256 secret
-SUPABASE_JWT_SECRET=
-# local development without Supabase: everyone is "dev-user", projects live in local R2. NEVER set in production.
-DEV_AUTH=1

@@ -64,7 +64,7 @@ const extra: McpExtraTool[] = [
 ];
 
 const host: McpHost = {
-  version: "0.1.0",
+  version: "0.2.0",
   extra,
   async callTool(name, input) {
     const st = useStore.getState();

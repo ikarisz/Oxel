@@ -1,6 +1,6 @@
 [package]
 name = "oxel"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pixel art and sprite animation workstation built for Claude"
 authors = ["ikarisz"]
 license-file = "../../../LICENSE"

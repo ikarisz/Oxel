@@ -175,7 +175,7 @@ export function App() {
             <span>frame {st.frame + 1}/{sprite.frames.length}</span>
           </>
         ) : (
-          <span>Oxel 0.1.0</span>
+          <span>Oxel 0.2.0</span>
         )}
         <span className="grow" />
         {st.agent.status === "running" && <span style={{ color: "var(--accent)" }}>Claude is drawing</span>}

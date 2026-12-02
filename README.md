@@ -95,7 +95,7 @@ packages/agent-tools  The 53 tools Claude uses, validated with zod; the same cod
 packages/agent-runner The agent loop (Claude Opus 5.5, adaptive thinking, context editing) and the MCP handler
 ```
 
-Every edit, by hand, by the in-app agent or by an MCP client, is a `Command` applied through one function, so undo, history and rendering are identical for people and agents. `apps/web` and `apps/worker` hold the earlier cloud version (Cloudflare Workers and Supabase) and are no longer the main app.
+Every edit, by hand, by the in-app agent or by an MCP client, is a `Command` applied through one function, so undo, history and rendering are identical for people and agents.
 
 ## License
 

@@ -1,4 +1,4 @@
-// Wire protocol shared by apps/web and apps/worker (docs/PLAN.md §7).
+// Wire protocol shared by the desktop app and agent runner.
 // Runtime zod validation is added in M2; these types are the contract.
 import type { Command, Region } from "@oxel/core";
 

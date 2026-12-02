@@ -12,3 +12,13 @@ coverage
 apps/desktop/src-tauri/target
 apps/desktop/src-tauri/gen
 .claude/settings.local.json
+
+# Local-only: agent notes, dev docs, generated demo output
+HANDOFF.md
+CLAUDE.md
+AGENTS.md
+docs/PLAN.md
+docs/PROGRESS.md
+docs/AI-TOOLS.md
+.claude/
+examples/
