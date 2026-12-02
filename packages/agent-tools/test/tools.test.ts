@@ -320,4 +320,57 @@ describe("reference + lighting + workflow", () => {
     const img = composite(host.doc.sprite!, host.doc.sprite!.frames[0]!.id);
     expect(img.width).toBe(16);
   });
+
+  it("analyze_reference detects upscaled pixel-art grid and extracts exact char-grid", async () => {
+    const host = await setup();
+    // Build a 4x upscaled 4x4 sprite (16x16 PNG) with 2 colors + transparent border
+    const w = 16, h = 16, data = new Uint8ClampedArray(w * h * 4);
+    for (let ny = 0; ny < 4; ny++) {
+      for (let nx = 0; nx < 4; nx++) {
+        const c = (nx === 1 || nx === 2) && (ny === 1 || ny === 2) ? [20, 16, 30, 255] : nx === 0 && ny === 0 ? [0, 0, 0, 0] : [200, 80, 60, 255];
+        for (let dy = 0; dy < 4; dy++)
+          for (let dx = 0; dx < 4; dx++) data.set(c, ((ny * 4 + dy) * w + (nx * 4 + dx)) * 4);
+      }
+    }
+    host.refs.set("ref_px", { name: "sprite4x.png", image: { width: w, height: h, data } });
+    const res = await must(host, "analyze_reference", { ref: "ref_px" });
+    expect(imgs(res)).toHaveLength(1);
+    const parsed = JSON.parse(txt(res)) as { detectedScale: number; nativeSize: [number, number]; rows: string[]; legend: Record<string, string> };
+    expect(parsed.detectedScale).toBe(4);
+    expect(parsed.nativeSize).toEqual([4, 4]);
+    expect(parsed.rows).toHaveLength(4);
+    expect(parsed.rows[0]![0]).toBe(".");
+    expect(Object.values(parsed.legend)).toContain("#c8503c");
+    expect(Object.values(parsed.legend)).toContain("#14101e");
+  });
+
+  it("analyze_style reports bbox, topEdge anchor, outlineStyle, and active palette", async () => {
+    const host = await setup(16, 16);
+    await must(host, "layer_add", { name: "base", role: "base" });
+    await must(host, "paint_grid", {
+      layer: "base",
+      origin: [5, 4],
+      legend: { o: 1, f: 2 },
+      rows: [
+        ".oooo.",
+        "offffo",
+        "offffo",
+        ".oooo.",
+      ],
+    });
+    const res = JSON.parse(txt(await must(host, "analyze_style", {}))) as {
+      bbox: { x: number; y: number; w: number; h: number };
+      topEdge: { y: number; centerX: number };
+      outlineStyle: string;
+      symmetry: number;
+      usedPalette: { index?: number; count: number }[];
+    };
+    expect(res.bbox).toEqual({ x: 5, y: 4, w: 6, h: 4 });
+    expect(res.topEdge.y).toBe(4);
+    expect(res.topEdge.centerX).toBe(8);
+    expect(res.outlineStyle).toBe("dark");
+    expect(res.symmetry).toBe(1);
+    expect(res.usedPalette.some((u) => u.index === 1)).toBe(true);
+    expect(res.usedPalette.some((u) => u.index === 2)).toBe(true);
+  });
 });

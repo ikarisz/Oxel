@@ -4,6 +4,57 @@ import { commitGrids, drawableLayer, frame, FrameRef, LayerRef, PointSchema, Pre
 import { defineTool, image, ok, text, ToolError } from "../registry";
 import type { ToolHost } from "../host";
 
+function gcd(a: number, b: number): number {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+/** Detect integer pixel-art upscaling factor (1..32) from run-lengths of identical pixels. */
+function detectPixelScale(img: Image): { scale: number; isPixelArt: boolean } {
+  const { width: w, height: h, data } = img;
+  const pxAt = (x: number, y: number) => {
+    const o = (y * w + x) * 4;
+    return data[o + 3]! < 16 ? 0 : ((data[o]! << 24) | (data[o + 1]! << 16) | (data[o + 2]! << 8) | data[o + 3]!) >>> 0;
+  };
+  let g = 0;
+  const stepY = Math.max(1, Math.floor(h / 32));
+  for (let y = 0; y < h; y += stepY) {
+    let run = 1, prev = pxAt(0, y);
+    for (let x = 1; x < w; x++) {
+      const cur = pxAt(x, y);
+      if (cur === prev) run++;
+      else {
+        g = g === 0 ? run : gcd(g, run);
+        run = 1;
+        prev = cur;
+        if (g === 1) break;
+      }
+    }
+    if (run < w) g = g === 0 ? run : gcd(g, run);
+    if (g === 1) break;
+  }
+  const stepX = Math.max(1, Math.floor(w / 32));
+  if (g !== 1) {
+    for (let x = 0; x < w; x += stepX) {
+      let run = 1, prev = pxAt(x, 0);
+      for (let y = 1; y < h; y++) {
+        const cur = pxAt(x, y);
+        if (cur === prev) run++;
+        else {
+          g = g === 0 ? run : gcd(g, run);
+          run = 1;
+          prev = cur;
+          if (g === 1) break;
+        }
+      }
+      if (run < h) g = g === 0 ? run : gcd(g, run);
+      if (g === 1) break;
+    }
+  }
+  const scale = g >= 2 && g <= 32 && w % g === 0 && h % g === 0 ? g : 1;
+  return { scale, isPixelArt: scale > 1 || (w <= 64 && h <= 64) };
+}
+
 async function refImage(host: ToolHost, id: string): Promise<Image> {
   try {
     return await host.getReference(id);
@@ -137,4 +188,98 @@ export const placeReferenceLayer = defineTool({
   },
 });
 
-export const referenceTools = [listReferences, viewReference, extractPaletteTool, pixelizeReference, placeReferenceLayer];
+const CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+export const analyzeReference = defineTool({
+  name: "analyze_reference",
+  group: "reference",
+  description:
+    "Extract exact pixel design from a reference image: auto-detects native pixel-art scale/resolution, exact hex palette with counts, content bbox, and (when native size ≤ 64×64 and ≤ 62 colors) an exact 1:1 char-grid blueprint + coordinate grid image. Use this first when recreating or matching a reference accurately.",
+  input: z.object({
+    ref: z.string(),
+    region: RegionSchema.optional(),
+    targetWidth: z.number().int().min(1).max(256).optional(),
+    targetHeight: z.number().int().min(1).max(256).optional(),
+  }),
+  mutates: false,
+  async run(host, i) {
+    let img = await refImage(host, i.ref);
+    if (i.region) img = crop(img, i.region.x, i.region.y, i.region.w, i.region.h);
+    const det = detectPixelScale(img);
+    const nw = i.targetWidth ?? Math.max(1, Math.round(img.width / det.scale));
+    const nh = i.targetHeight ?? Math.max(1, Math.round(img.height / det.scale));
+
+    const sampled = new Uint8ClampedArray(nw * nh * 4);
+    const counts = new Map<string, number>();
+    let minX = nw, minY = nh, maxX = -1, maxY = -1;
+    const hexGrid: string[] = [];
+
+    for (let y = 0; y < nh; y++) {
+      const sy = Math.min(img.height - 1, Math.floor(((y + 0.5) * img.height) / nh));
+      for (let x = 0; x < nw; x++) {
+        const sx = Math.min(img.width - 1, Math.floor(((x + 0.5) * img.width) / nw));
+        const so = (sy * img.width + sx) * 4;
+        const doff = (y * nw + x) * 4;
+        const a = img.data[so + 3]!;
+        if (a < 16) {
+          hexGrid.push(".");
+          continue;
+        }
+        sampled[doff] = img.data[so]!;
+        sampled[doff + 1] = img.data[so + 1]!;
+        sampled[doff + 2] = img.data[so + 2]!;
+        sampled[doff + 3] = a;
+        const packed = ((img.data[so]! << 24) | (img.data[so + 1]! << 16) | (img.data[so + 2]! << 8) | a) >>> 0;
+        const hex = toHex(packed).slice(0, 7);
+        hexGrid.push(hex);
+        counts.set(hex, (counts.get(hex) ?? 0) + 1);
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+
+    const palette = [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([hex, count]) => ({ hex, count }));
+    const report: Record<string, unknown> = {
+      sourceSize: [img.width, img.height],
+      detectedScale: det.scale,
+      isPixelArt: det.isPixelArt,
+      nativeSize: [nw, nh],
+      bbox: maxX >= 0 ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 } : null,
+      distinctColors: palette.length,
+      palette: palette.slice(0, 48),
+    };
+
+    if (nw <= 64 && nh <= 64 && palette.length <= CHARS.length) {
+      const sym = new Map<string, string>();
+      const legend: Record<string, string> = {};
+      palette.forEach((p, idx) => {
+        const ch = CHARS[idx]!;
+        sym.set(p.hex, ch);
+        legend[ch] = p.hex;
+      });
+      const rows: string[] = [];
+      for (let y = 0; y < nh; y++) {
+        let row = "";
+        for (let x = 0; x < nw; x++) {
+          const h = hexGrid[y * nw + x]!;
+          row += h === "." ? "." : sym.get(h)!;
+        }
+        rows.push(row);
+      }
+      report.legend = legend;
+      report.rows = rows;
+    } else if (nw > 64 || nh > 64) {
+      report.note = "Native size > 64x64; pass region:{x,y,w,h} to extract an exact 1:1 char-grid for a sub-region.";
+    } else {
+      report.note = `Too many colors (${palette.length}) for exact char-grid; use extract_palette + pixelize_reference.`;
+    }
+
+    const nativeImg: Image = { width: nw, height: nh, data: sampled };
+    const k = Math.min(24, autoScale(nw, nh, 768));
+    return ok(text(JSON.stringify(report)), image(renderForAI(nativeImg, { scale: k, grid: k >= 4, coords: k >= 4 })));
+  },
+});
+
+export const referenceTools = [listReferences, viewReference, analyzeReference, extractPaletteTool, pixelizeReference, placeReferenceLayer];

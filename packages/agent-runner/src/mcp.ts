@@ -44,7 +44,7 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "oxel", version: host.version },
         instructions:
-          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. Start with document_status (or new_document / create_sprite when nothing is open). Coordinates are sprite pixels from the top-left; palette index 0 is transparent. Use render_preview / inspect_canvas to visually inspect your sprite (returns PNG). Save with save_document and export with export_file when asked.",
+          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. Start with document_status (or new_document / create_sprite when nothing is open). For attached references, call analyze_reference to extract exact native pixel scale, hex palette, and 1:1 char-grid blueprint. When editing or adding onto existing art (e.g. adding a hat), call analyze_style + view + read_pixels first to match bbox anchors, outline style, light direction, and palette. Coordinates are sprite pixels from top-left; palette index 0 is transparent. Verify visually with view / render_preview. Save with save_document and export with export_file when asked.",
       };
     }
     case "ping":

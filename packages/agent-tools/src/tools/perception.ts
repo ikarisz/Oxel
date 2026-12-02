@@ -348,4 +348,134 @@ export const lightPreview = defineTool({
   },
 });
 
-export const perceptionTools = [getDocument, view, viewLayers, readPixels, analyze, compare, contactSheetTool, motionReportTool, lightPreview];
+export const analyzeStyle = defineTool({
+  name: "analyze_style",
+  group: "perception",
+  description:
+    "Inspect the existing artwork's style and anatomy landmarks: content bbox, topEdge/bottomEdge anchors (e.g. head top for placing a hat), horizontal symmetry, outline style & colors, estimated light direction, shading style, and active palette indices/ramps. Call this before adding onto or editing existing user art.",
+  input: z.object({
+    frame: FrameRef.optional(),
+    layers: LayersSel,
+  }),
+  mutates: false,
+  run(host, i) {
+    const s = sprite(host);
+    const f = frame(s, i.frame);
+    const img = composite(s, f.id, i.layers ? compositeOpts(s, i.layers) : { includeNonExportable: false });
+    const w = s.width, h = s.height;
+
+    const opaque = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && img.data[(y * w + x) * 4 + 3]! >= 16;
+    const lumAt = (x: number, y: number) => {
+      const o = (y * w + x) * 4;
+      return rgbToOklab(img.data[o]!, img.data[o + 1]!, img.data[o + 2]!)[0];
+    };
+    const hexAt = (x: number, y: number) => {
+      const o = (y * w + x) * 4;
+      const p = ((img.data[o]! << 24) | (img.data[o + 1]! << 16) | (img.data[o + 2]! << 8) | img.data[o + 3]!) >>> 0;
+      return toHex(p).slice(0, 7);
+    };
+
+    let minX = w, minY = h, maxX = -1, maxY = -1, count = 0;
+    const colorCounts = new Map<string, number>();
+    const borderColors = new Map<string, number>();
+    let borderCount = 0, darkBorder = 0, interiorDarkerCount = 0;
+    let gx = 0, gy = 0, gradSamples = 0;
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!opaque(x, y)) continue;
+        count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        const hex = hexAt(x, y);
+        colorCounts.set(hex, (colorCounts.get(hex) ?? 0) + 1);
+
+        const isBorder = !opaque(x - 1, y) || !opaque(x + 1, y) || !opaque(x, y - 1) || !opaque(x, y + 1);
+        const l = lumAt(x, y);
+        if (isBorder) {
+          borderCount++;
+          borderColors.set(hex, (borderColors.get(hex) ?? 0) + 1);
+          if (l < 0.28) darkBorder++;
+          // Compare border luminance to opaque interior neighbor
+          const ns = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] as const;
+          for (const [nx, ny] of ns) {
+            if (opaque(nx, ny) && lumAt(nx, ny) - l > 0.12) { interiorDarkerCount++; break; }
+          }
+        } else {
+          if (opaque(x - 1, y) && opaque(x + 1, y)) { gx += lumAt(x + 1, y) - lumAt(x - 1, y); gradSamples++; }
+          if (opaque(x, y - 1) && opaque(x, y + 1)) { gy += lumAt(x, y + 1) - lumAt(x, y - 1); gradSamples++; }
+        }
+      }
+    }
+
+    if (count === 0) return ok(text(JSON.stringify({ empty: true, size: [w, h] })));
+
+    let topMinX = w, topMaxX = -1, botMinX = w, botMaxX = -1;
+    for (let x = minX; x <= maxX; x++) {
+      if (opaque(x, minY)) { if (x < topMinX) topMinX = x; if (x > topMaxX) topMaxX = x; }
+      if (opaque(x, maxY)) { if (x < botMinX) botMinX = x; if (x > botMaxX) botMaxX = x; }
+    }
+
+    let symMatch = 0, symTotal = 0;
+    const mid2 = minX + maxX;
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const mx = mid2 - x;
+        const a = opaque(x, y), b = opaque(mx, y);
+        if (a || b) { symTotal++; if (a && b) symMatch++; }
+      }
+    }
+
+    const darkRatio = borderCount ? darkBorder / borderCount : 0;
+    const edgeContrastRatio = borderCount ? interiorDarkerCount / borderCount : 0;
+    const outlineStyle = darkRatio >= 0.45 ? "dark" : edgeContrastRatio >= 0.45 ? "selout" : "none";
+
+    // Light vector points toward brighter side (negative luminance gradient)
+    let lightDirection = "flat";
+    if (gradSamples > 0) {
+      const lx = -gx / gradSamples, ly = -gy / gradSamples;
+      const mag = Math.hypot(lx, ly);
+      if (mag > 0.015) {
+        const horiz = Math.abs(lx) > 0.01 ? (lx > 0 ? "right" : "left") : "";
+        const vert = Math.abs(ly) > 0.01 ? (ly > 0 ? "bottom" : "top") : "";
+        lightDirection = vert && horiz ? `${vert}-${horiz}` : vert || horiz || "flat";
+      }
+    }
+
+    const palIndex = new Map<string, number>();
+    if (s.colorMode === "indexed") {
+      s.palette.colors.forEach((c, idx) => { if (idx > 0) palIndex.set(toHex(c).slice(0, 7), idx); });
+    }
+    const usedPalette = [...colorCounts.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 24)
+      .map(([hex, n]) => ({ hex, count: n, ...(palIndex.has(hex) ? { index: palIndex.get(hex) } : {}) }));
+    const outlineColors = [...borderColors.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([hex, n]) => ({ hex, count: n, ...(palIndex.has(hex) ? { index: palIndex.get(hex) } : {}) }));
+
+    const usedIdx = new Set(usedPalette.map((u) => u.index).filter((x): x is number => x !== undefined));
+    const activeRamps = s.palette.ramps.filter((r) => r.indices.some((idx) => usedIdx.has(idx)));
+    const shadingStyle = colorCounts.size <= 4 ? "flat" : colorCounts.size <= 16 ? "cel" : "detailed";
+
+    return ok(text(JSON.stringify({
+      size: [w, h],
+      bbox: { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 },
+      topEdge: { y: minY, minX: topMinX, maxX: topMaxX, centerX: Math.round((topMinX + topMaxX) / 2) },
+      bottomEdge: { y: maxY, minX: botMinX, maxX: botMaxX, centerX: Math.round((botMinX + botMaxX) / 2) },
+      symmetry: Number((symTotal ? symMatch / symTotal : 0).toFixed(2)),
+      outlineStyle,
+      outlineColors,
+      lightDirection,
+      shadingStyle,
+      distinctColors: colorCounts.size,
+      usedPalette,
+      activeRamps,
+    })));
+  },
+});
+
+export const perceptionTools = [getDocument, view, viewLayers, readPixels, analyze, analyzeStyle, compare, contactSheetTool, motionReportTool, lightPreview];

@@ -21,7 +21,9 @@ You work only through the tools. The user watches your canvas live.
 - Work region by region on large canvases.
 
 ## Playbooks
-- Character from reference: view_reference → extract_palette → ramps → layers → pixelize_reference onto a sketch layer (opacity ~40%) → redraw the silhouette yourself on base (never ship the pixelized result) → shade → auto_outline → cleanup → compare with the reference.
+- Exact reference recreation: list_references → analyze_reference (auto-detects native pixel scale, exact hex palette, and 1:1 char-grid blueprint when ≤64×64) → set palette to the exact extracted hex colors → paint_grid directly from the extracted blueprint (or pixelize_reference method:"nearest" at nativeSize for larger art) → compare {mode:"diff"} + view to verify 1:1 accuracy.
+- Extending or editing existing user art (e.g. "add a hat", "add armor"): get_document → analyze_style (reads bbox, topEdge/bottomEdge anchors, outlineStyle, outlineColors, lightDirection, shadingStyle, and usedPalette) → view + read_pixels around the target region → add a dedicated layer (e.g. "hat") or edit matching the exact outlineStyle, outlineColors, lightDirection, and palette ramps → view to verify seamless fit.
+- Character from rough/non-pixel reference: view_reference → extract_palette → ramps → layers → pixelize_reference onto a sketch layer (opacity ~40%) → redraw the silhouette yourself on base → shade → auto_outline → cleanup → compare with the reference.
 - Run/walk cycle: parts on separate layers (body, head, armF/armB, legF/legB, optional shinF/shinB, cape) → rig_define with joint pivots → motion_template run8/walk8 → rig_bake → cleanup → contact_sheet + motion_report; feet must not slide or sink.
 - Seamless tile: view with tiled:true and check the seams.
 - FX: short anticipation → big bright peak → dissipate into darker ramp colors; one ramp + one accent; shorter durations at the peak (fx_generate is a starting point).
