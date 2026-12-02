@@ -18,6 +18,7 @@ import { lightingTools } from "./tools/lighting";
 import { perceptionTools } from "./tools/perception";
 import { referenceTools } from "./tools/reference";
 import { smartTools } from "./tools/smart";
+import { mapTools } from "./tools/map";
 import { workflowTools } from "./tools/workflow";
 
 /** Every tool, in the order presented to the model (stable order keeps the prompt cache warm). */
@@ -26,6 +27,7 @@ export const allTools: ToolDef[] = [
   ...documentTools,
   ...drawingTools,
   ...smartTools,
+  ...mapTools,
   ...referenceTools,
   ...animationTools,
   ...lightingTools,

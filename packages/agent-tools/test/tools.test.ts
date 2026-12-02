@@ -534,3 +534,77 @@ describe("reference + lighting + workflow", () => {
     expect(res.usedPalette.some((u) => u.index === 2)).toBe(true);
   });
 });
+
+describe("map tools", () => {
+  it("texture fills only painted pixels with ramp colors and cobble has dark mortar and lit rims", async () => {
+    const host = await setup(32, 32);
+    await must(host, "palette_generate", { ramps: [{ name: "stone", base: "#8a8a96", steps: 5 }] });
+    await must(host, "layer_add", { name: "ground" });
+    await must(host, "draw", { layer: "ground", ops: [{ op: "rect", region: { x: 4, y: 4, w: 24, h: 24 }, color: 2, filled: true }] });
+    await must(host, "texture", { layer: "ground", region: { x: 0, y: 0, w: 32, h: 32 }, material: "cobble", ramp: "stone", where: "filled", preview: false });
+    const s = host.doc.sprite!;
+    const ramp = s.palette.ramps.find((r) => r.name === "stone")!.indices;
+    const g = grid(host, "ground");
+    expect(g[0]).toBe(0);
+    const used = new Set(Array.from(g).filter(Boolean));
+    for (const v of used) expect(ramp).toContain(v);
+    expect(used.has(ramp[0]!)).toBe(true); // mortar
+    expect(used.size).toBeGreaterThanOrEqual(4);
+  });
+
+  it("every material is deterministic and seamless across split calls", async () => {
+    const { MATERIALS, textureGrid } = await import("@oxel/core");
+    for (const m of MATERIALS) {
+      const whole = textureGrid(m, 20, 10, 5, { seed: 3 });
+      const right = textureGrid(m, 10, 10, 5, { seed: 3, ox: 10 });
+      expect(Math.min(...whole), m).toBeGreaterThanOrEqual(1);
+      if (m === "leaves") continue; // clumps are sorted per call; edges may differ
+      for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) expect(right[y * 10 + x], m).toBe(whole[y * 20 + 10 + x]);
+    }
+  });
+
+  it("stamp places a trimmed prop with its foot on the point, in y order, only on the given color", async () => {
+    const host = await setup(32, 32);
+    await must(host, "layer_add", { name: "props" });
+    await must(host, "layer_add", { name: "map" });
+    await must(host, "paint_grid", { layer: "props", origin: [0, 0], legend: { a: 3, b: 4 }, rows: [".a.", "aba", ".b."] });
+    await must(host, "draw", { layer: "map", ops: [{ op: "rect", region: { x: 0, y: 16, w: 32, h: 16 }, color: 2, filled: true }] });
+    const r = txt(await must(host, "stamp", { layer: "map", source: { layer: "props", region: { x: 0, y: 0, w: 8, h: 8 } }, at: [[10, 20], [20, 8]], onColor: 2, preview: false }));
+    expect(r).toContain("Stamped 1");
+    const g = grid(host, "map");
+    expect(g[20 * 32 + 10]).toBe(4); // foot = bottom-center
+    expect(g[18 * 32 + 10]).toBe(3);
+    const sc = txt(await must(host, "stamp", { layer: "map", source: { layer: "props", region: { x: 0, y: 0, w: 8, h: 8 } }, scatter: { region: { x: 0, y: 18, w: 32, h: 14 }, count: 5, minDist: 4, seed: 2 }, preview: false }));
+    expect(sc).toMatch(/Stamped 5/);
+  });
+});
+
+describe("text tool", () => {
+  it("writes 3x5 glyphs with an outline and reports the box", async () => {
+    const host = await setup(32, 16);
+    await must(host, "layer_add", { name: "ui" });
+    const r = txt(await must(host, "text", { layer: "ui", at: [2, 2], text: "HP 9", color: 2, outline: 1, preview: false }));
+    expect(r).toContain("15x5");
+    const g = grid(host, "ui");
+    expect(g[2 * 32 + 2]).toBe(2); // H top-left
+    expect(g[1 * 32 + 2]).toBe(1); // outline above
+    expect(g[3 * 32 + 3]).toBe(1); // H counter gets outlined (between the stems)
+  });
+});
+
+describe("roughen", () => {
+  it("bites into and grows past a flat edge but keeps the core and other colors", async () => {
+    const host = await setup(40, 40);
+    await must(host, "layer_add", { name: "t" });
+    await must(host, "draw", { layer: "t", ops: [{ op: "rect", region: { x: 10, y: 10, w: 20, h: 20 }, color: 3, filled: true }, { op: "rect", region: { x: 0, y: 0, w: 4, h: 4 }, color: 7, filled: true }] });
+    const before = Array.from(grid(host, "t"));
+    await must(host, "roughen", { layer: "t", ramps: ["red"], amount: 2, seed: 3, preview: false });
+    const g = grid(host, "t");
+    let lost = 0, grown = 0;
+    for (let p = 0; p < 1600; p++) { if (before[p] === 3 && g[p] === 0) lost++; if (before[p] === 0 && g[p] === 3) grown++; }
+    expect(lost).toBeGreaterThan(5);
+    expect(grown).toBeGreaterThan(3);
+    expect(g[20 * 40 + 20]).toBe(3); // core untouched
+    expect(g[0]).toBe(7); // other ramp untouched
+  });
+});

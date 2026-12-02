@@ -90,11 +90,12 @@ export const rigBake = defineTool({
     // Pixel boil: a big part rotated by a small, changing angle is re-sampled differently on every frame.
     const boil = new Map<string, number[]>();
     for (const p of rig.parts) {
-      const area = readGrid(s, p.layerId, rest.id).reduce((n, v) => n + (v ? 1 : 0), 0);
+      let area = 0;
+      for (const v of readGrid(s, p.layerId, rest.id)) if (v) area++;
       if (area < 300) continue;
       // consecutive frames of the same animation (tag) that both hold a small angle, but a different one
       const rot = targets.map((f) => Math.round(worldPose(rig, f.id, p.id).rot));
-      const tagOf = (f: { id: string }) => { const ix = frameIndex(s, f); return s.tags.find((t) => ix >= t.from && ix <= t.to)?.id ?? `f${ix}`; };
+      const tagOf = (f: (typeof targets)[number]) => { const ix = frameIndex(s, f); return s.tags.find((t) => ix >= t.from && ix <= t.to)?.id ?? `f${ix}`; };
       const tags = targets.map(tagOf);
       const small = (a: number) => a !== 0 && Math.abs(a) < 12;
       const bad = rot.filter((a, k) => k > 0 && tags[k] === tags[k - 1] && small(a) && small(rot[k - 1]!) && a !== rot[k - 1]);

@@ -30,6 +30,8 @@ export * from "./ops/pixelize";
 export * from "./ops/lighting";
 export * from "./ops/rig";
 export * from "./ops/restyle";
+export * from "./ops/texture";
+export * from "./ops/font";
 
 export * from "./render/sheet";
 

@@ -91,7 +91,7 @@ cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 apps/desktop          Tauri 2 app: Rust shell (keychain, file I/O, Anthropic transport, MCP server) + React UI
 packages/core         Pure TypeScript document model, commands, compositing, codecs (.pxl, PNG, GIF)
-packages/agent-tools  The 58 tools Claude uses, validated with zod; the same code runs for hand edits
+packages/agent-tools  The 62 tools Claude uses, validated with zod; the same code runs for hand edits
 packages/agent-runner The agent loop (Claude Opus 5.5, adaptive thinking, context editing) and the MCP handler
 ```
 
