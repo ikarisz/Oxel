@@ -53,6 +53,7 @@ export interface OverlayOptions {
  */
 export function renderForAI(img: Image, o: OverlayOptions): Image {
   const k = o.scale;
+  if (!Number.isInteger(k) || k < 1) throw new Error("scale must be a positive integer");
   const major = o.major ?? 8;
   const [ox, oy] = o.origin ?? [0, 0];
   const margin = o.coords ? 4 * GLYPH_W + 6 : 0;
@@ -109,14 +110,14 @@ export function renderForAI(img: Image, o: OverlayOptions): Image {
       if (n % step !== 0) continue;
       const text = String(n);
       const cx = margin + px * k + Math.floor(k / 2) - Math.floor((text.length * GLYPH_W) / 2);
-      drawText(data, W, text, Math.max(margin, cx), Math.floor((margin - GLYPH_H) / 2), [230, 230, 230]);
+      drawOverlayDigits(data, W, text, Math.max(margin, cx), Math.floor((margin - GLYPH_H) / 2), [230, 230, 230]);
     }
     for (let py = 0; py < img.height; py++) {
       const n = py + oy;
       if (n % step !== 0) continue;
       const text = String(n);
       const cy = margin + py * k + Math.floor(k / 2) - Math.floor(GLYPH_H / 2);
-      drawText(data, W, text, margin - 2 - text.length * GLYPH_W, Math.max(margin, cy), [230, 230, 230]);
+      drawOverlayDigits(data, W, text, margin - 2 - text.length * GLYPH_W, Math.max(margin, cy), [230, 230, 230]);
     }
   }
   return { width: W, height: H, data };
@@ -130,7 +131,7 @@ function labelStep(k: number): number {
 }
 
 // 3×5 digit font, scaled ×2 → 6×10 glyphs with 2px spacing.
-const FONT: Record<string, string[]> = {
+export const DIGIT_FONT_3X5: Record<string, string[]> = {
   "0": ["111", "101", "101", "101", "111"],
   "1": ["010", "110", "010", "010", "111"],
   "2": ["111", "001", "111", "100", "111"],
@@ -147,10 +148,18 @@ const FS = 2;
 export const GLYPH_W = 3 * FS + 2;
 export const GLYPH_H = 5 * FS;
 
-function drawText(data: Uint8ClampedArray, W: number, text: string, x0: number, y0: number, rgb: [number, number, number]) {
+export function drawOverlayDigits(
+  data: Uint8ClampedArray,
+  W: number,
+  text: string,
+  x0: number,
+  y0: number,
+  rgb: [number, number, number],
+  maxX = W,
+) {
   const H = data.length / 4 / W;
   [...text].forEach((ch, ci) => {
-    const g = FONT[ch];
+    const g = DIGIT_FONT_3X5[ch];
     if (!g) return;
     for (let gy = 0; gy < 5; gy++)
       for (let gx = 0; gx < 3; gx++) {
@@ -158,7 +167,7 @@ function drawText(data: Uint8ClampedArray, W: number, text: string, x0: number, 
         for (let sy = 0; sy < FS; sy++)
           for (let sx = 0; sx < FS; sx++) {
             const x = x0 + ci * GLYPH_W + gx * FS + sx, y = y0 + gy * FS + sy;
-            if (x < 0 || y < 0 || x >= W || y >= H) continue;
+            if (x < 0 || y < 0 || x >= W || x >= maxX || y >= H) continue;
             const i = (y * W + x) * 4;
             data[i] = rgb[0]; data[i + 1] = rgb[1]; data[i + 2] = rgb[2]; data[i + 3] = 255;
           }

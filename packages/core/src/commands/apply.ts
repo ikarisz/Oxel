@@ -1,8 +1,8 @@
 import { clone } from "../runtime";
 import { deserializeSprite, serializeSprite } from "../codec/serialize";
-import { decodeMask, decodePixels, encodePixels } from "../codec/patch";
-import { celBounds, getOrCreateCel, readRegion, resolveCel, writeRegion } from "../model/pixels";
-import { LIMITS, celKey, type Cel, type Document, type Layer, type Sprite, type Tag } from "../model/types";
+import { decodeMask, decodePixels, encodeMask, encodePixels } from "../codec/patch";
+import { allocPixels, celBounds, getOrCreateCel, readRegion, resolveCel, writeRegion } from "../model/pixels";
+import { LIMITS, celKey, type Cel, type CelKey, type Document, type Layer, type Rig, type Slice, type Sprite, type Tag } from "../model/types";
 import { CommandError, type Command } from "./types";
 
 export interface ApplyResult {
@@ -18,7 +18,9 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
   if (cmd.t === "batch") return applyBatch(doc, cmd);
   if (cmd.t === "sprite.create") {
     validateSize(cmd.t, cmd.width, cmd.height);
+    if (cmd.colorMode !== "indexed" && cmd.colorMode !== "rgba") fail(cmd.t, `invalid colorMode ${String(cmd.colorMode)}`);
     if (cmd.palette.length > LIMITS.maxColors) fail(cmd.t, `palette exceeds ${LIMITS.maxColors} colors`);
+    validatePaletteColors(cmd.t, cmd.palette);
     const before = doc.sprite ? serializeSprite(doc.sprite) : null;
     doc.sprite = {
       width: cmd.width,
@@ -71,6 +73,7 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
 
     case "palette.set": {
       if (cmd.colors.length < 1 || cmd.colors.length > LIMITS.maxColors) fail(cmd.t, "palette must have 1..256 colors");
+      validatePaletteColors(cmd.t, cmd.colors);
       const before = [...s.palette.colors];
       s.palette.colors = normalizePalette(cmd.colors);
       return { inverse: { t: "palette.set", colors: before } };
@@ -79,7 +82,8 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     case "palette.ramps": {
       for (const r of cmd.ramps)
         for (const i of r.indices)
-          if (i < 0 || i >= s.palette.colors.length) fail(cmd.t, `ramp "${r.name}" uses missing index ${i}`);
+          if (!Number.isInteger(i) || i < 0 || i >= s.palette.colors.length)
+            fail(cmd.t, `ramp "${r.name}" uses missing index ${i}`);
       const before = clone(s.palette.ramps);
       s.palette.ramps = clone(cmd.ramps);
       return { inverse: { t: "palette.ramps", ramps: before } };
@@ -88,6 +92,7 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     case "layer.add": {
       if (s.layers.length >= LIMITS.maxLayers) fail(cmd.t, `max ${LIMITS.maxLayers} layers`);
       if (findLayer(s, cmd.layer.id)) fail(cmd.t, `layer ${cmd.layer.id} already exists`);
+      validateOpacity(cmd.t, cmd.layer.opacity);
       if (cmd.layer.parentId) {
         const parent = findLayer(s, cmd.layer.parentId);
         if (!parent || parent.kind !== "group") fail(cmd.t, `parent ${cmd.layer.parentId} is not a group`);
@@ -100,8 +105,16 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     case "layer.update": {
       const layer = mustLayer(s, cmd.t, cmd.id);
       if ("id" in cmd.patch || "parentId" in cmd.patch) fail(cmd.t, "use layer.move to change parent");
-      if (cmd.patch.opacity !== undefined && (cmd.patch.opacity < 0 || cmd.patch.opacity > 1))
-        fail(cmd.t, "opacity must be 0..1");
+      if (cmd.patch.opacity !== undefined) validateOpacity(cmd.t, cmd.patch.opacity);
+      if (cmd.patch.kind !== undefined && cmd.patch.kind !== layer.kind) {
+        if (layer.kind === "group" && s.layers.some((l) => l.parentId === cmd.id))
+          fail(cmd.t, "cannot change kind of non-empty group");
+        if (cmd.patch.kind === "group") {
+          for (const cel of s.cels.values())
+            if (cel.layerId === cmd.id && (cel.tiles.size > 0 || cel.linkedTo))
+              fail(cmd.t, "cannot change layer with cels into a group");
+        }
+      }
       const before: Record<string, unknown> = {};
       for (const k of Object.keys(cmd.patch) as (keyof Layer)[]) before[k] = layer[k];
       Object.assign(layer, clone(cmd.patch));
@@ -134,11 +147,37 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
           fail(cmd.t, "other cels are linked to this layer; unlink them first");
       }
       const index = s.layers.indexOf(layer);
-      const restore: Command[] = [{ t: "layer.add", layer: clone(layer), index }];
+      const restoredLayer = clone(layer);
+      const needsUnlock = restoredLayer.locked || restoredLayer.alphaLock;
+      if (needsUnlock) {
+        restoredLayer.locked = false;
+        restoredLayer.alphaLock = false;
+      }
+      const restore: Command[] = [{ t: "layer.add", layer: restoredLayer, index }];
+      const removedCels: Cel[] = [];
       for (const [key, cel] of [...s.cels]) {
         if (cel.layerId !== cmd.id) continue;
-        restore.push(...celRestoreCommands(s, cel));
+        removedCels.push(cel);
         s.cels.delete(key);
+      }
+      restore.push(...restoreCelsInOrder(s, removedCels));
+      if (needsUnlock) {
+        restore.push({
+          t: "layer.update",
+          id: layer.id,
+          patch: { locked: layer.locked, alphaLock: layer.alphaLock },
+        });
+      }
+      if (s.rig && s.rig.parts.some((p) => p.layerId === cmd.id)) {
+        const rigBefore = clone(s.rig);
+        const removedPartIds = new Set(s.rig.parts.filter((p) => p.layerId === cmd.id).map((p) => p.id));
+        s.rig.parts = s.rig.parts.filter((p) => !removedPartIds.has(p.id));
+        for (const p of s.rig.parts) if (p.parentId && removedPartIds.has(p.parentId)) delete p.parentId;
+        for (const framePoses of Object.values(s.rig.poses)) {
+          for (const pid of removedPartIds) delete framePoses[pid];
+        }
+        if (s.rig.parts.length === 0) delete s.rig;
+        restore.push({ t: "rig.set", rig: rigBefore });
       }
       s.layers.splice(index, 1);
       return { inverse: { t: "batch", label: "restore layer", cmds: restore } };
@@ -147,6 +186,7 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     case "frame.add": {
       if (s.frames.length >= LIMITS.maxFrames) fail(cmd.t, `max ${LIMITS.maxFrames} frames`);
       if (s.frames.some((f) => f.id === cmd.frame.id)) fail(cmd.t, `frame ${cmd.frame.id} already exists`);
+      validateDuration(cmd.t, cmd.frame.durationMs);
       checkIndex(cmd.t, cmd.index, s.frames.length + 1);
       if (cmd.copyFrom && !s.frames.some((f) => f.id === cmd.copyFrom)) fail(cmd.t, `frame ${cmd.copyFrom} not found`);
       s.frames.splice(cmd.index, 0, clone(cmd.frame));
@@ -168,8 +208,7 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
 
     case "frame.update": {
       const frame = s.frames.find((f) => f.id === cmd.id) ?? fail(cmd.t, `frame ${cmd.id} not found`);
-      if (cmd.patch.durationMs !== undefined && !(cmd.patch.durationMs >= 1 && cmd.patch.durationMs <= 65535))
-        fail(cmd.t, "durationMs must be 1..65535");
+      if (cmd.patch.durationMs !== undefined) validateDuration(cmd.t, cmd.patch.durationMs);
       const before: Record<string, unknown> = {};
       for (const k of Object.keys(cmd.patch)) before[k] = frame[k as keyof typeof frame];
       Object.assign(frame, cmd.patch);
@@ -195,18 +234,51 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
       }
       const frame = s.frames[index]!;
       const restore: Command[] = [{ t: "frame.add", frame: clone(frame), index }];
+      const removedCels: Cel[] = [];
       for (const [key, cel] of [...s.cels]) {
         if (cel.frameId !== cmd.id) continue;
-        restore.push(...celRestoreCommands(s, cel));
+        removedCels.push(cel);
         s.cels.delete(key);
       }
-      for (const t of s.tags) restore.push({ t: "tag.set", tag: clone(t) });
+      const lockedLayers = new Map<string, { locked: boolean; alphaLock: boolean }>();
+      for (const cel of removedCels) {
+        const l = findLayer(s, cel.layerId);
+        if (l && (l.locked || l.alphaLock) && !lockedLayers.has(l.id)) {
+          lockedLayers.set(l.id, { locked: l.locked, alphaLock: l.alphaLock });
+        }
+      }
+      for (const id of lockedLayers.keys()) {
+        restore.push({ t: "layer.update", id, patch: { locked: false, alphaLock: false } });
+      }
+      restore.push(...restoreCelsInOrder(s, removedCels));
+      for (const [id, flags] of lockedLayers) {
+        restore.push({ t: "layer.update", id, patch: flags });
+      }
+
+      const oldTags = clone(s.tags);
       s.frames.splice(index, 1);
       s.tags = s.tags.filter((t) => {
         if (t.from > index) t.from--;
         if (t.to >= index) t.to--;
         return t.from <= t.to && t.to >= 0;
       });
+      if (s.tags.length < oldTags.length) {
+        for (const t of s.tags) restore.push({ t: "tag.remove", id: t.id });
+      }
+      for (const t of oldTags) restore.push({ t: "tag.set", tag: t });
+
+      if (s.rig && cmd.id in s.rig.poses) {
+        const rigBefore = clone(s.rig);
+        delete s.rig.poses[cmd.id];
+        restore.push({ t: "rig.set", rig: rigBefore });
+      }
+      if (s.slices.some((sl) => sl.frameId === cmd.id)) {
+        const oldSlices = clone(s.slices);
+        s.slices = s.slices.filter((sl) => sl.frameId !== cmd.id);
+        for (const sl of s.slices) restore.push({ t: "slice.remove", id: sl.id });
+        for (const sl of oldSlices) restore.push({ t: "slice.set", slice: sl });
+      }
+
       return { inverse: { t: "batch", label: "restore frame", cmds: restore } };
     }
 
@@ -230,9 +302,13 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     case "cel.patch": {
       const layer = mustLayer(s, cmd.t, cmd.layerId);
       if (layer.kind === "group") fail(cmd.t, "cannot draw on a group layer");
+      if (layer.locked) fail(cmd.t, `layer ${layer.id} is locked`);
       if (!s.frames.some((f) => f.id === cmd.frameId)) fail(cmd.t, `frame ${cmd.frameId} not found`);
       const r = cmd.region;
-      if (r.w < 1 || r.h < 1 || r.x < 0 || r.y < 0 || r.x + r.w > s.width || r.y + r.h > s.height)
+      if (
+        !Number.isInteger(r.x) || !Number.isInteger(r.y) || !Number.isInteger(r.w) || !Number.isInteger(r.h) ||
+        r.w < 1 || r.h < 1 || r.x < 0 || r.y < 0 || r.x + r.w > s.width || r.y + r.h > s.height
+      )
         fail(cmd.t, `region ${r.x},${r.y} ${r.w}x${r.h} is outside the ${s.width}x${s.height} sprite`);
       let data, mask;
       try {
@@ -241,16 +317,59 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
       } catch (e) {
         fail(cmd.t, (e as Error).message);
       }
+      if (s.colorMode === "indexed") {
+        const maxIdx = s.palette.colors.length;
+        for (let i = 0; i < data.length; i++) {
+          if (mask && !mask[i]) continue;
+          const v = data[i]!;
+          if (v >= maxIdx) fail(cmd.t, `pixel index ${v} out of palette range 0..${maxIdx - 1}`);
+        }
+      }
       const cel = getOrCreateCel(s, cmd.layerId, cmd.frameId);
       const before = readRegion(s, cel, r);
-      writeRegion(s, cel, r, data, mask);
       const owner = celOwnerKey(s, cmd.layerId, cmd.frameId);
       const [lid, fid] = splitKey(owner);
+      if (layer.alphaLock) {
+        const effData = allocPixels(s.colorMode, data.length);
+        const effMask = new Uint8Array(data.length);
+        for (let i = 0; i < data.length; i++) {
+          if (mask && !mask[i]) continue;
+          const oldV = before[i]!;
+          const newV = data[i]!;
+          if (s.colorMode === "indexed") {
+            if (oldV === 0 || newV === 0) continue;
+            effData[i] = newV;
+            effMask[i] = 1;
+          } else {
+            const oldA = oldV & 0xff;
+            const newA = newV & 0xff;
+            if (oldA === 0 || newA === 0) continue;
+            effData[i] = ((newV & 0xffffff00) | oldA) >>> 0;
+            effMask[i] = 1;
+          }
+        }
+        writeRegion(s, cel, r, effData, effMask);
+        return {
+          inverse: {
+            t: "cel.patch",
+            layerId: lid,
+            frameId: fid,
+            region: { ...r },
+            data: encodePixels(before),
+            mask: encodeMask(effMask),
+          },
+        };
+      }
+      writeRegion(s, cel, r, data, mask);
       return { inverse: { t: "cel.patch", layerId: lid, frameId: fid, region: { ...r }, data: encodePixels(before) } };
     }
 
     case "cel.clear": {
-      mustLayer(s, cmd.t, cmd.layerId);
+      const layer = mustLayer(s, cmd.t, cmd.layerId);
+      if (layer.kind === "group") fail(cmd.t, "cannot clear a group layer");
+      if (layer.locked) fail(cmd.t, `layer ${layer.id} is locked`);
+      if (layer.alphaLock) fail(cmd.t, `layer ${layer.id} alpha is locked`);
+      if (!s.frames.some((f) => f.id === cmd.frameId)) fail(cmd.t, `frame ${cmd.frameId} not found`);
       const cel = resolveCel(s, celKey(cmd.layerId, cmd.frameId));
       if (!cel) return { inverse: { t: "batch", label: "noop", cmds: [] } };
       const restore = celRestoreCommands(s, cel);
@@ -259,12 +378,23 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     }
 
     case "cel.link": {
-      mustLayer(s, cmd.t, cmd.layerId);
+      const layer = mustLayer(s, cmd.t, cmd.layerId);
+      if (layer.kind === "group") fail(cmd.t, "cannot link a group layer");
+      if (layer.locked) fail(cmd.t, `layer ${layer.id} is locked`);
+      if (!s.frames.some((f) => f.id === cmd.frameId)) fail(cmd.t, `frame ${cmd.frameId} not found`);
       const key = celKey(cmd.layerId, cmd.frameId);
       const existing = s.cels.get(key);
       if (cmd.to) {
         if (cmd.to === key) fail(cmd.t, "cannot link a cel to itself");
         if (!s.cels.has(cmd.to)) fail(cmd.t, `target cel ${cmd.to} not found`);
+        // Detect cycles along the target's linkedTo chain.
+        const seen = new Set<string>([key]);
+        let cur: CelKey | undefined = cmd.to;
+        while (cur) {
+          if (seen.has(cur)) fail(cmd.t, "cannot create a linked-cel cycle");
+          seen.add(cur);
+          cur = s.cels.get(cur)?.linkedTo;
+        }
         if (existing && !existing.linkedTo && existing.tiles.size > 0) fail(cmd.t, "clear the cel before linking it");
       }
       const before = existing?.linkedTo ?? null;
@@ -276,13 +406,14 @@ export function applyCommand(doc: Document, cmd: Command): ApplyResult {
     case "rig.set": {
       const before = s.rig ? clone(s.rig) : null;
       if (cmd.rig) {
-        for (const p of cmd.rig.parts) mustLayer(s, cmd.t, p.layerId);
+        validateRig(s, cmd.t, cmd.rig);
         s.rig = clone(cmd.rig);
       } else delete s.rig;
       return { inverse: { t: "rig.set", rig: before } };
     }
 
     case "slice.set": {
+      validateSlice(s, cmd.t, cmd.slice);
       const i = s.slices.findIndex((x) => x.id === cmd.slice.id);
       const before = i >= 0 ? s.slices[i]! : null;
       if (i >= 0) s.slices[i] = clone(cmd.slice);
@@ -311,11 +442,51 @@ function applyBatch(doc: Document, cmd: Extract<Command, { t: "batch" }>): Apply
   return { inverse: { t: "batch", label: `undo ${cmd.label}`, cmds: inverses.reverse() } };
 }
 
-function celRestoreCommands(s: Sprite, cel: Cel): Command[] {
+function celRestoreCommands(s: Sprite, cel: Cel, preserveEmpty = false): Command[] {
   if (cel.linkedTo) return [{ t: "cel.link", layerId: cel.layerId, frameId: cel.frameId, to: cel.linkedTo }];
   const region = celBounds(s, cel);
-  if (!region) return [];
+  if (!region) {
+    if (!preserveEmpty) return [];
+    return [{
+      t: "cel.patch",
+      layerId: cel.layerId,
+      frameId: cel.frameId,
+      region: { x: 0, y: 0, w: 1, h: 1 },
+      data: encodePixels(allocPixels(s.colorMode, 1)),
+    }];
+  }
   return [{ t: "cel.patch", layerId: cel.layerId, frameId: cel.frameId, region, data: encodePixels(readRegion(s, cel, region)) }];
+}
+
+/**
+ * Emit restore commands for a set of removed cels in topological order:
+ * link targets are always restored before any cel linking to them, and empty
+ * targets referenced by a link are preserved.
+ */
+function restoreCelsInOrder(s: Sprite, cels: Cel[]): Command[] {
+  const byKey = new Map<CelKey, Cel>();
+  const linkTargets = new Set<CelKey>();
+  for (const cel of cels) {
+    byKey.set(celKey(cel.layerId, cel.frameId), cel);
+    if (cel.linkedTo) linkTargets.add(cel.linkedTo);
+  }
+  const ordered: Cel[] = [];
+  const visited = new Set<CelKey>();
+  const visit = (key: CelKey) => {
+    if (visited.has(key)) return;
+    visited.add(key);
+    const cel = byKey.get(key);
+    if (!cel) return;
+    if (cel.linkedTo && byKey.has(cel.linkedTo)) visit(cel.linkedTo);
+    ordered.push(cel);
+  };
+  for (const key of byKey.keys()) visit(key);
+  const out: Command[] = [];
+  for (const cel of ordered) {
+    const key = celKey(cel.layerId, cel.frameId);
+    out.push(...celRestoreCommands(s, cel, linkTargets.has(key)));
+  }
+  return out;
 }
 
 function celOwnerKey(s: Sprite, layerId: string, frameId: string): string {
@@ -354,9 +525,71 @@ function validateSize(t: Command["t"], w: number, h: number) {
     fail(t, `size must be 1..${LIMITS.maxSize}`);
 }
 
+function validateOpacity(t: Command["t"], opacity: number) {
+  if (!Number.isFinite(opacity) || opacity < 0 || opacity > 1) fail(t, "opacity must be 0..1");
+}
+
+function validateDuration(t: Command["t"], durationMs: number) {
+  if (!Number.isInteger(durationMs) || durationMs < 1 || durationMs > 65535) fail(t, "durationMs must be 1..65535");
+}
+
+function validatePaletteColors(t: Command["t"], colors: number[]) {
+  for (let i = 0; i < colors.length; i++) {
+    const c = colors[i]!;
+    if (!Number.isInteger(c)) fail(t, `palette color at ${i} must be a finite integer`);
+  }
+}
+
 function validateTag(s: Sprite, tag: Tag) {
-  if (!(tag.from >= 0 && tag.from <= tag.to && tag.to < s.frames.length))
+  if (!Number.isInteger(tag.from) || !Number.isInteger(tag.to) || !(tag.from >= 0 && tag.from <= tag.to && tag.to < s.frames.length))
     fail("tag.set", `range ${tag.from}..${tag.to} is outside 0..${s.frames.length - 1}`);
+  if (tag.direction !== "forward" && tag.direction !== "reverse" && tag.direction !== "pingpong")
+    fail("tag.set", `invalid tag direction ${String(tag.direction)}`);
+}
+
+function validateRig(s: Sprite, t: Command["t"], rig: Rig) {
+  const partIds = new Set<string>();
+  const parentOf = new Map<string, string | undefined>();
+  for (const p of rig.parts) {
+    if (!p.id) fail(t, "rig part id must be non-empty");
+    if (partIds.has(p.id)) fail(t, `duplicate rig part id ${p.id}`);
+    partIds.add(p.id);
+    parentOf.set(p.id, p.parentId);
+    mustLayer(s, t, p.layerId);
+    if (!Array.isArray(p.pivot) || p.pivot.length !== 2 || !Number.isFinite(p.pivot[0]) || !Number.isFinite(p.pivot[1]))
+      fail(t, `rig part ${p.id} has invalid pivot`);
+  }
+  for (const p of rig.parts) {
+    if (p.parentId === undefined) continue;
+    if (p.parentId === p.id) fail(t, `rig part ${p.id} cannot parent itself`);
+    if (!partIds.has(p.parentId)) fail(t, `rig parent part ${p.parentId} not found`);
+  }
+  for (const p of rig.parts) {
+    const seen = new Set<string>([p.id]);
+    let cur = p.parentId;
+    while (cur !== undefined) {
+      if (seen.has(cur)) fail(t, `rig parts contain a cycle at ${cur}`);
+      seen.add(cur);
+      cur = parentOf.get(cur);
+    }
+  }
+  for (const [fid, framePoses] of Object.entries(rig.poses)) {
+    for (const [pid, pose] of Object.entries(framePoses)) {
+      if (!Number.isFinite(pose.dx) || !Number.isFinite(pose.dy) || !Number.isFinite(pose.rot))
+        fail(t, `rig pose ${fid}/${pid} has non-finite transform`);
+    }
+  }
+}
+
+function validateSlice(s: Sprite, t: Command["t"], slice: Slice) {
+  if (!slice.id) fail(t, "slice id must be non-empty");
+  if (slice.kind !== "pivot" && slice.kind !== "hitbox" && slice.kind !== "nine")
+    fail(t, `invalid slice kind ${String(slice.kind)}`);
+  const r = slice.rect;
+  if (!r || !Number.isInteger(r.x) || !Number.isInteger(r.y) || !Number.isInteger(r.w) || !Number.isInteger(r.h) || r.w < 1 || r.h < 1)
+    fail(t, "slice rect must have integer coordinates and positive width/height");
+  if (slice.frameId !== undefined && !s.frames.some((f) => f.id === slice.frameId))
+    fail(t, `frame ${slice.frameId} not found`);
 }
 
 function checkIndex(t: Command["t"], index: number, size: number) {

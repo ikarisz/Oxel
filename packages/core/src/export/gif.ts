@@ -9,6 +9,13 @@ import type { Image } from "../render/composite";
 export function encodeGif(frames: { image: Image; delayMs: number }[], opts: { scale?: number; loop?: boolean } = {}): Uint8Array {
   if (!frames.length) throw new Error("no frames");
   const { width: w, height: h } = frames[0]!.image;
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1) throw new Error("invalid frame size");
+  for (let fi = 1; fi < frames.length; fi++) {
+    const img = frames[fi]!.image;
+    if (img.width !== w || img.height !== h) throw new Error(`frame ${fi} size ${img.width}x${img.height} does not match ${w}x${h}`);
+  }
+  const k = opts.scale ?? 1;
+  if (!Number.isInteger(k) || k < 1) throw new Error("scale must be a positive integer");
   const colors = new Map<number, number>();
   for (const f of frames)
     for (let i = 0; i < w * h; i++) {
@@ -29,7 +36,6 @@ export function encodeGif(frames: { image: Image; delayMs: number }[], opts: { s
     const m = new PaletteMatcher(palette);
     lookup = (r, g, b) => m.nearest(r, g, b);
   }
-  const k = opts.scale ?? 1;
   const W = w * k, H = h * k;
   const bits = Math.max(2, Math.ceil(Math.log2(palette.length)));
   const tableSize = 1 << bits;
@@ -68,6 +74,7 @@ export function encodeGif(frames: { image: Image; delayMs: number }[], opts: { s
 }
 
 function lzw(indices: Uint8Array, minBits: number): Uint8Array {
+  if (indices.length === 0) throw new Error("empty gif pixel buffer");
   const clear = 1 << minBits, eoi = clear + 1;
   const bytes: number[] = [];
   let cur = 0, curBits = 0;

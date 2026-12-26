@@ -34,7 +34,7 @@ export function pixelize(src: Image, palette: Color[], o: PixelizeOptions): Uint
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
       const x0 = offX + x * scaleX, y0 = offY + y * scaleY;
-      const c = sampleBlock(img, x0, y0, scaleX, scaleY, o.method, matcher);
+      const c = sampleBlock(img, x0, y0, scaleX, scaleY, o.method, matcher, alphaMin);
       if (!c || c[3] < alphaMin) continue;
       if (o.dither === "none") out[y * W + x] = matcher.nearest(c[0], c[1], c[2]);
       else {
@@ -47,7 +47,7 @@ export function pixelize(src: Image, palette: Color[], o: PixelizeOptions): Uint
 
 type RGBA = [number, number, number, number];
 
-function sampleBlock(img: Image, x0: number, y0: number, bw: number, bh: number, method: PixelizeOptions["method"], m: PaletteMatcher): RGBA | null {
+function sampleBlock(img: Image, x0: number, y0: number, bw: number, bh: number, method: PixelizeOptions["method"], m: PaletteMatcher, alphaMin = 128): RGBA | null {
   const px = (x: number, y: number): RGBA | null => {
     const ix = Math.floor(x), iy = Math.floor(y);
     if (ix < 0 || iy < 0 || ix >= img.width || iy >= img.height) return null;
@@ -62,7 +62,7 @@ function sampleBlock(img: Image, x0: number, y0: number, bw: number, bh: number,
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
       const c = px(x0 + ((i + 0.5) * bw) / n, y0 + ((j + 0.5) * bh) / n);
-      if (!c || c[3] < 128) transparent++;
+      if (!c || c[3] < alphaMin) transparent++;
       else samples.push(c);
     }
   if (transparent > samples.length) return null;
@@ -85,20 +85,24 @@ function sampleBlock(img: Image, x0: number, y0: number, bw: number, bh: number,
   return mean.map((v) => Math.round(v / best.length)) as RGBA;
 }
 
-/** Make pixels similar to the corner colors (flood-filled from the borders) transparent. */
+/** Make pixels similar to opaque corner colors (flood-filled from the borders) transparent. */
 export function removeBackground(img: Image, tolerance = 40): Image {
   const { width: w, height: h } = img;
   const data = new Uint8ClampedArray(img.data);
+  if (w <= 0 || h <= 0) return { width: w, height: h, data };
   const seen = new Uint8Array(w * h);
   const stack: number[] = [];
   const ref = (i: number) => [data[i * 4]!, data[i * 4 + 1]!, data[i * 4 + 2]!];
   const corners = [0, w - 1, (h - 1) * w, h * w - 1];
   for (const c of corners) {
+    // Already-transparent corners must not flood-fill [0,0,0] RGB into opaque black outlines.
+    if (data[c * 4 + 3]! < 128) continue;
     const target = ref(c);
     stack.push(c);
     while (stack.length) {
       const i = stack.pop()!;
       if (seen[i]) continue;
+      if (data[i * 4 + 3]! === 0) { seen[i] = 1; continue; }
       const [r, g, b] = ref(i);
       if (Math.abs(r! - target[0]!) + Math.abs(g! - target[1]!) + Math.abs(b! - target[2]!) > tolerance) continue;
       seen[i] = 1;

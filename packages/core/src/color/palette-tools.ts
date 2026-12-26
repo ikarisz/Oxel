@@ -19,12 +19,13 @@ export class PaletteMatcher {
     const hit = this.cache.get(key);
     if (hit !== undefined) return hit;
     const lab = rgbToOklab(r, g, b);
-    let best = 1, bestD = Infinity;
+    let best = 0, bestD = Infinity;
     this.labs.forEach((l, i) => {
       if (!l) return;
       const d = labDist2(lab, l);
       if (d < bestD) { bestD = d; best = i; }
     });
+    if (this.cache.size >= 4096) this.cache.clear();
     this.cache.set(key, best);
     return best;
   }
@@ -36,7 +37,7 @@ export class PaletteMatcher {
       .filter((x): x is { i: number; d: number } => !!x)
       .sort((a, b) => a.d - b.d);
     const a = scored[0], bb = scored[1] ?? scored[0];
-    if (!a || !bb) return [1, 1, 0];
+    if (!a || !bb) return [0, 0, 0];
     const da = Math.sqrt(a.d), db = Math.sqrt(bb.d);
     return [a.i, bb.i, da + db === 0 ? 0 : da / (da + db)];
   }
@@ -47,6 +48,7 @@ export class PaletteMatcher {
  * (deterministic farthest-point init). Transparent pixels (alpha < 128) are ignored.
  */
 export function extractPalette(img: Image, k: number, maxSamples = 20000): Color[] {
+  if (!Number.isFinite(k) || k <= 0) return [];
   const pts: Lab[] = [];
   const n = img.width * img.height;
   const step = Math.max(1, Math.floor(n / maxSamples));

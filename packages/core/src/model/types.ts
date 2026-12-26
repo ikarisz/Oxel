@@ -141,7 +141,7 @@ export interface Document {
 }
 
 export const LIMITS = {
-  maxSize: 1024,
+  maxSize: 2048,
   maxLayers: 64,
   maxFrames: 256,
   maxColors: 256,

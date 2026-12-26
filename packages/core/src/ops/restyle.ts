@@ -24,7 +24,9 @@ const lab = (c: Color): Lab => {
 /** Colors that should never be reshaded: dark lines and features (eyes, mouth), greys, near-white glints. */
 export function autoKeep(palette: Color[], used: number[]): number[] {
   return used.filter((i) => {
-    const [L, a, b] = lab(palette[i]!);
+    const c = palette[i];
+    if (c === undefined) return false;
+    const [L, a, b] = lab(c);
     const C = Math.hypot(a, b);
     return L < 0.42 || (C < 0.05 && L < 0.6) || (L > 0.95 && C < 0.03);
   });
@@ -36,7 +38,7 @@ export function autoKeep(palette: Color[], used: number[]): number[] {
  */
 export function groupMaterials(grid: Grid, palette: Color[], keep: Set<number>, threshold = 0.09): Material[] {
   const count = new Map<number, number>();
-  for (const v of grid) if (v && !keep.has(v)) count.set(v, (count.get(v) ?? 0) + 1);
+  for (const v of grid) if (v && !keep.has(v) && palette[v] !== undefined) count.set(v, (count.get(v) ?? 0) + 1);
   type G = { indices: number[]; n: number; L: number; a: number; b: number };
   let groups: G[] = [...count].map(([i, n]) => {
     const [L, a, b] = lab(palette[i]!);
@@ -101,7 +103,7 @@ export function reshadeGrid(grid: Grid, w: number, h: number, o: ReshadeOptions)
   const l = Math.hypot(o.light[0], o.light[1], 1.1);
   const L = [o.light[0] / l, o.light[1] / l, 1.1 / l];
   const step = new Int8Array(w * h).fill(-1);
-  const contrast = o.contrast ?? 1;
+  const contrast = Math.max(0.05, Number.isFinite(o.contrast) ? o.contrast! : 1);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const p = y * w + x;

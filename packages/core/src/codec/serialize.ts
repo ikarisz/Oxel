@@ -19,6 +19,8 @@ export interface SerializedSprite {
 
 export function serializeSprite(s: Sprite): SerializedSprite {
   const cels: SerializedSprite["cels"] = [];
+  const linkTargets = new Set<CelKey>();
+  for (const cel of s.cels.values()) if (cel.linkedTo) linkTargets.add(cel.linkedTo);
   const keys = [...s.cels.keys()].sort();
   for (const key of keys) {
     const cel = s.cels.get(key)!;
@@ -27,7 +29,10 @@ export function serializeSprite(s: Sprite): SerializedSprite {
       continue;
     }
     const region = celBounds(s, cel);
-    if (!region) continue;
+    if (!region) {
+      if (linkTargets.has(key)) cels.push({ layerId: cel.layerId, frameId: cel.frameId });
+      continue;
+    }
     cels.push({ layerId: cel.layerId, frameId: cel.frameId, region, data: encodePixels(readRegion(s, cel, region)) });
   }
   const out: SerializedSprite = {

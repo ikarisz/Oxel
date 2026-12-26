@@ -20,17 +20,27 @@ export function glyph3x5(ch: string): string[] | null {
   return g ? [g.slice(0, 3), g.slice(3, 6), g.slice(6, 9), g.slice(9, 12), g.slice(12, 15)] : null;
 }
 
-/** Rasterize a line of text: 1 = ink. Width = 4 px per char − 1 (1 px letter spacing). Unknown chars render as '?'. */
+/**
+ * Rasterize text (supports `\n` line breaks): 1 = ink.
+ * Width = 4 px per char − 1 (1 px letter spacing); line step = 6 px. Unknown chars render as '?'.
+ */
 export function textMask(str: string, scale = 1): { w: number; h: number; mask: Uint8Array } {
-  const chars = [...str];
-  const w = Math.max(1, (chars.length * 4 - 1) * scale), h = 5 * scale;
+  if (!Number.isInteger(scale) || scale < 1) throw new Error("scale must be a positive integer");
+  const lines = str.split("\n").map((line) => [...line]);
+  const maxChars = Math.max(0, ...lines.map((l) => l.length));
+  const w = Math.max(1, (maxChars * 4 - 1) * scale);
+  const h = Math.max(5 * scale, (lines.length * 6 - 1) * scale);
   const mask = new Uint8Array(w * h);
-  chars.forEach((c, k) => {
-    const g = glyph3x5(c) ?? glyph3x5("?")!;
-    for (let y = 0; y < 5; y++)
-      for (let x = 0; x < 3; x++)
-        if (g[y]![x] === "1")
-          for (let sy = 0; sy < scale; sy++) for (let sx = 0; sx < scale; sx++) mask[(y * scale + sy) * w + (k * 4 + x) * scale + sx] = 1;
+  lines.forEach((chars, li) => {
+    const oy = li * 6 * scale;
+    chars.forEach((c, k) => {
+      const g = glyph3x5(c) ?? glyph3x5("?")!;
+      for (let y = 0; y < 5; y++)
+        for (let x = 0; x < 3; x++)
+          if (g[y]![x] === "1")
+            for (let sy = 0; sy < scale; sy++)
+              for (let sx = 0; sx < scale; sx++) mask[(oy + y * scale + sy) * w + (k * 4 + x) * scale + sx] = 1;
+    });
   });
   return { w, h, mask };
 }

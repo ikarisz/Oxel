@@ -70,9 +70,10 @@ export function lightImage(diffuse: Image, normals: Uint32Array, lights: PointLi
       if (!n) { nx = 0; ny = 0; nz = 1; }
       let lr = ambient, lg = ambient, lb = ambient;
       for (const L of lights) {
+        if (L.radius <= 0) continue;
         const dx = L.pos[0] - (x + 0.5), dy = L.pos[1] - (y + 0.5), dz = L.pos[2];
         const dist = Math.hypot(dx, dy, dz);
-        const ndl = Math.max(0, (nx * dx + ny * dy + nz * dz) / dist);
+        const ndl = dist === 0 ? Math.max(0, nz) : Math.max(0, (nx * dx + ny * dy + nz * dz) / dist);
         const att = Math.max(0, 1 - dist / L.radius);
         lr += (L.color[0] / 255) * ndl * att;
         lg += (L.color[1] / 255) * ndl * att;

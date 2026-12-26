@@ -3,7 +3,7 @@ import type { ColorMode } from "../model/types";
 import { allocPixels, type PixelArray } from "../model/pixels";
 
 const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B64_LOOKUP = new Uint8Array(128);
+const B64_LOOKUP = new Uint8Array(128).fill(255);
 for (let i = 0; i < B64.length; i++) B64_LOOKUP[B64.charCodeAt(i)] = i;
 
 export function toBase64(bytes: Uint8Array): string {
@@ -25,20 +25,31 @@ export function toBase64(bytes: Uint8Array): string {
 }
 
 export function fromBase64(s: string): Uint8Array {
-  const clean = s.replace(/=+$/, "");
+  let pad = 0;
+  if (s.endsWith("==")) pad = 2;
+  else if (s.endsWith("=")) pad = 1;
+  const clean = pad ? s.slice(0, -pad) : s;
+  if (clean.length % 4 === 1) throw new Error("invalid base64 length");
   const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
   let o = 0;
   for (let i = 0; i < clean.length; i += 4) {
-    const n =
-      (B64_LOOKUP[clean.charCodeAt(i)]! << 18) |
-      (B64_LOOKUP[clean.charCodeAt(i + 1)]! << 12) |
-      ((B64_LOOKUP[clean.charCodeAt(i + 2)] ?? 0) << 6) |
-      (B64_LOOKUP[clean.charCodeAt(i + 3)] ?? 0);
+    const c0 = b64Val(clean, i);
+    const c1 = b64Val(clean, i + 1);
+    const c2 = i + 2 < clean.length ? b64Val(clean, i + 2) : 0;
+    const c3 = i + 3 < clean.length ? b64Val(clean, i + 3) : 0;
+    const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
     if (o < out.length) out[o++] = (n >> 16) & 255;
     if (o < out.length) out[o++] = (n >> 8) & 255;
     if (o < out.length) out[o++] = n & 255;
   }
   return out;
+}
+
+function b64Val(s: string, i: number): number {
+  const code = s.charCodeAt(i);
+  const v = code < 128 ? B64_LOOKUP[code]! : 255;
+  if (v === 255) throw new Error(`invalid base64 character at ${i}`);
+  return v;
 }
 
 const asBytes = (a: PixelArray): Uint8Array => {
@@ -78,6 +89,8 @@ export function encodeMask(mask: ArrayLike<number>): string {
 
 export function decodeMask(data: string, length: number): Uint8Array {
   const bits = inflateSync(fromBase64(data));
+  const expected = Math.ceil(length / 8);
+  if (bits.length !== expected) throw new Error(`mask size mismatch: ${bits.length} != ${expected}`);
   const out = new Uint8Array(length);
   for (let i = 0; i < length; i++) out[i] = (bits[i >> 3]! >> (i & 7)) & 1;
   return out;

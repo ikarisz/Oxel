@@ -1,4 +1,5 @@
 import { noise2 } from "./lighting";
+import type { Grid } from "./grid-ops";
 
 /** Hand-pixeled surface materials for maps and props (top-down / 3/4 view, light from the top-left). */
 export const MATERIALS = ["grass", "dirt", "sand", "water", "cobble", "rock", "bricks", "planks", "roof", "leaves"] as const;
@@ -178,9 +179,10 @@ export function textureGrid(kind: SurfaceMaterial, w: number, h: number, n: numb
     }
     case "roof": {
       const tw = S, th = Math.max(3, Math.round(S * 0.6));
+      const halfTw = Math.floor(tw / 2);
       for (let y = 0; y < h; y++)
         for (let x = 0; x < w; x++) {
-          const X = x + ox, Y = y + oy, row = Math.floor(Y / th), sx = X + (row % 2 ? tw / 2 : 0), u = ((sx % tw) + tw) % tw, v = ((Y % th) + th) % th;
+          const X = x + ox, Y = y + oy, row = Math.floor(Y / th), sx = X + (row % 2 ? halfTw : 0), u = ((sx % tw) + tw) % tw, v = ((Y % th) + th) % th;
           const id = hash(Math.floor(sx / tw), row, seed + 51);
           let t = mid + (id < 0.25 ? -1 : 0) + (id > 0.9 ? 1 : 0);
           if (v === th - 1 || (v === th - 2 && (u === 0 || u === tw - 1))) t = 1;
@@ -223,16 +225,20 @@ export function textureGrid(kind: SurfaceMaterial, w: number, h: number, n: numb
  * Organic edges for flat shapes (paths, ponds, bushes): bites clumps out of the border (the layer below shows
  * through) and lets the shape creep a little into empty neighbours. inShape(v) says which colors form the shape.
  */
-export function roughenGrid(g: ArrayLike<number>, w: number, h: number, inShape: (v: number) => boolean, amount = 2, seed = 1, grow = true): Uint32Array {
-  const out = Uint32Array.from(g);
-  const INF = 255;
-  const dIn = new Uint8Array(w * h).fill(INF), dOut = new Uint8Array(w * h).fill(INF);
+export function roughenGrid(g: Uint8Array, w: number, h: number, inShape: (v: number) => boolean, amount?: number, seed?: number, grow?: boolean): Uint8Array;
+export function roughenGrid(g: ArrayLike<number>, w: number, h: number, inShape: (v: number) => boolean, amount?: number, seed?: number, grow?: boolean): Grid;
+export function roughenGrid(g: ArrayLike<number>, w: number, h: number, inShape: (v: number) => boolean, amount = 2, seed = 1, grow = true): Grid {
+  const out: Grid = g instanceof Uint8Array ? new Uint8Array(g) : Uint32Array.from(g);
+  const depth = Math.max(0, Math.min(1000, Math.floor(amount)));
+  if (depth === 0) return out;
+  const INF = 65535;
+  const dIn = new Uint16Array(w * h).fill(INF), dOut = new Uint16Array(w * h).fill(INF);
   const q: number[] = [];
   for (let p = 0; p < w * h; p++) if (!inShape(g[p]!)) { dIn[p] = 0; q.push(p); }
-  const bfs = (d: Uint8Array, queue: number[], ok: (p: number) => boolean) => {
+  const bfs = (d: Uint16Array, queue: number[], ok: (p: number) => boolean) => {
     for (let k = 0; k < queue.length; k++) {
       const p = queue[k]!, x = p % w, y = (p / w) | 0;
-      if (d[p]! >= amount) continue;
+      if (d[p]! >= depth) continue;
       for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]] as const) {
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
         const n = ny * w + nx;
@@ -247,13 +253,13 @@ export function roughenGrid(g: ArrayLike<number>, w: number, h: number, inShape:
   for (let p = 0; p < w * h; p++) {
     const x = p % w, y = (p / w) | 0;
     const d = dIn[p]!;
-    if (d >= 1 && d <= amount && noise2(x / 2.2, y / 2.2, seed) < ((amount - d + 1) / (amount + 1)) * 0.9) out[p] = 0;
+    if (d >= 1 && d <= depth && noise2(x / 2.2, y / 2.2, seed) < ((depth - d + 1) / (depth + 1)) * 0.9) out[p] = 0;
     const e = dOut[p]!;
-    if (grow && e >= 1 && e <= amount && noise2(x / 2.2, y / 2.2, seed + 101) > 1 - ((amount - e + 1) / (amount + 1)) * 0.75) {
+    if (grow && e >= 1 && e <= depth && noise2(x / 2.2, y / 2.2, seed + 101) > 1 - ((depth - e + 1) / (depth + 1)) * 0.75) {
       // copy the colour of the nearest shape pixel
       let best = 0, bd = 1e9;
-      for (let dy = -amount; dy <= amount; dy++)
-        for (let dx = -amount; dx <= amount; dx++) {
+      for (let dy = -depth; dy <= depth; dy++)
+        for (let dx = -depth; dx <= depth; dx++) {
           const X = x + dx, Y = y + dy;
           if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
           const v = g[Y * w + X]!, dd = dx * dx + dy * dy;

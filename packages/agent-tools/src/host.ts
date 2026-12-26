@@ -9,6 +9,7 @@ export interface ToolHost {
   revert(checkpointId: string): number;
   listReferences(): Promise<{ id: string; name: string; width: number; height: number }[]>;
   getReference(refId: string): Promise<Image>;
+  addReference?(path: string, name?: string): Promise<{ id: string; name: string; width: number; height: number }>;
   setStatus(text: string): void;
   cursor(x: number, y: number): void;
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { promptSection } from "../prompts/system";
+import { getGuideText, GUIDE_TOPICS } from "../prompts/system";
 import { defineTool, ok, text, ToolError } from "../registry";
 
 export const checkpoint = defineTool({
@@ -46,7 +46,7 @@ export const askUser = defineTool({
   name: ASK_USER,
   group: "workflow",
   description: "Ask the user a question when a choice genuinely needs them (style, ambiguity in the reference). The run pauses until they answer. Prefer sensible defaults over asking.",
-  input: z.object({ question: z.string().max(500), options: z.array(z.string().max(60)).max(4).optional() }),
+  input: z.object({ question: z.string().min(1).max(500), options: z.array(z.string().min(1).max(60)).max(4).optional() }),
   mutates: false,
   run(_host, i) {
     return ok(text(`(question shown to user: ${i.question})`));
@@ -59,12 +59,10 @@ export const guide = defineTool({
   name: "guide",
   group: "workflow",
   description:
-    "Oxel's working method for agents connected over MCP (the in-app agent already has it). Call once before drawing: topic 'all' (default) = how to work + playbooks (exact reference recreation, editing user art, animating a character from a reference, run cycles, tiles, FX) + quality checklist.",
-  input: z.object({ topic: z.enum(["all", "workflow", "playbooks", "checklist"]).default("all") }),
+    "Oxel Artist Skill & Working Method for MCP agents (mirrors docs/OXEL-ARTIST-SKILL.md). Call once before drawing: topic 'all' (default) returns scope rules, vague-prompt defaults, the token-saving run_pixel_script hybrid workflow, layer/rigging architecture, all playbooks (references, editing user art, animation, tiles/maps, UI/HUD, FX, 3D-to-2D/plugins), quality checklist, and communication rules.",
+  input: z.object({ topic: z.enum(GUIDE_TOPICS).default("all") }),
   mutates: false,
   run(_host, i) {
-    const map = { workflow: ["How you work", "Precision"], playbooks: ["Playbooks"], checklist: ["Quality checklist (go through it before you finish)"] } as const;
-    const heads = i.topic === "all" ? [...map.workflow, ...map.playbooks, ...map.checklist] : map[i.topic];
-    return ok(text(heads.map(promptSection).filter(Boolean).join(`\n\n`)));
+    return ok(text(getGuideText(i.topic)));
   },
 });

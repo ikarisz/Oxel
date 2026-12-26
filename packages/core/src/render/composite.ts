@@ -81,8 +81,23 @@ function renderGroup(sprite: Sprite, frameId: string, parentId: string | undefin
       for (let i = 0; i < w * h; i++) {
         const sa = src[i * 4 + 3]!;
         if (sa <= 0) continue;
-        const k = layer.opacity * (clipNow ? clipNow[i]! : 1);
         if (target) target[i] = sa * layer.opacity;
+        if (clipNow) {
+          const cm = clipNow[i]!;
+          if (cm <= 0 || layer.opacity <= 0) continue;
+          blendPixelAtop(
+            buf,
+            i,
+            src[i * 4]! * layer.opacity,
+            src[i * 4 + 1]! * layer.opacity,
+            src[i * 4 + 2]! * layer.opacity,
+            sa * layer.opacity,
+            cm,
+            layer.blend,
+          );
+          continue;
+        }
+        const k = layer.opacity;
         if (k <= 0) continue;
         blendPixel(buf, i, src[i * 4]! * k, src[i * 4 + 1]! * k, src[i * 4 + 2]! * k, sa * k, layer.blend);
       }
@@ -113,7 +128,13 @@ function renderGroup(sprite: Sprite, frameId: string, parentId: string | undefin
           }
           if (a === 0) continue;
           if (target) target[i] = a * layer.opacity;
-          const k = clipNow ? layer.opacity * clipNow[i]! : layer.opacity;
+          if (clipNow) {
+            const cm = clipNow[i]!;
+            if (cm <= 0 || layer.opacity <= 0) continue;
+            blendPixelAtop(buf, i, r * layer.opacity, g * layer.opacity, b * layer.opacity, a * layer.opacity, cm, layer.blend);
+            continue;
+          }
+          const k = layer.opacity;
           if (k <= 0) continue;
           if (fastNormal) {
             const sa = a * k, inv = 1 - sa, o = i * 4;
@@ -162,6 +183,42 @@ function blendPixel(dst: Buf, i: number, sr: number, sg: number, sb: number, sa:
     dst[o + c] = sa * mixed + dst[o + c]! * (1 - sa);
   }
   dst[o + 3] = sa + da * (1 - sa);
+}
+
+/**
+ * Composite premultiplied source (sr,sg,sb,sa) clipped to a base layer mask `clipAlpha`
+ * using true source-atop alpha semantics: destination alpha is preserved (never inflated).
+ */
+function blendPixelAtop(
+  dst: Buf,
+  i: number,
+  sr: number,
+  sg: number,
+  sb: number,
+  sa: number,
+  clipAlpha: number,
+  mode: BlendMode,
+) {
+  const o = i * 4;
+  const da = dst[o + 3]!;
+  if (da <= 0 || sa <= 0 || clipAlpha <= 0) return;
+  const eff = Math.min(1, sa * Math.min(1, clipAlpha / da));
+  if (mode === "normal") {
+    const inv = 1 - eff;
+    const csScale = (eff * da) / sa;
+    dst[o] = sr * csScale + dst[o]! * inv;
+    dst[o + 1] = sg * csScale + dst[o + 1]! * inv;
+    dst[o + 2] = sb * csScale + dst[o + 2]! * inv;
+    // dst[o + 3] stays da (source-atop preserves backdrop alpha).
+    return;
+  }
+  for (let c = 0; c < 3; c++) {
+    const sp = c === 0 ? sr : c === 1 ? sg : sb;
+    const cs = sp / sa;
+    const cb = dst[o + c]! / da;
+    const mixed = blendFn(mode, cb, cs);
+    dst[o + c] = (eff * mixed + (1 - eff) * cb) * da;
+  }
 }
 
 function blendFn(mode: BlendMode, b: number, s: number): number {

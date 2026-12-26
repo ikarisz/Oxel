@@ -5,10 +5,12 @@ import {
   composite,
   contactSheet,
   crop,
+  detectGridJaggies,
   diffImages,
   encodeCharGrid,
   findOrphans,
   heightFromSilhouette,
+  labDist2,
   lightImage,
   motionReport,
   normalMap,
@@ -23,9 +25,8 @@ import {
   type Sprite,
 } from "@oxel/core";
 import { z } from "zod";
-import { clampRegion, frame, frameIndex, FrameRef, layer, LayerRef, readGrid, RegionSchema, sprite } from "../helpers";
+import { clampRegion, frame, frameIndex, FrameRef, layer, LayerRef, parseHexColor, readGrid, RegionSchema, sprite } from "../helpers";
 import { defineTool, image, ok, text, ToolError } from "../registry";
-
 
 const LayersSel = z.union([z.literal("all"), z.literal("exportable"), z.array(LayerRef)]).optional();
 
@@ -39,7 +40,7 @@ export const getDocument = defineTool({
   name: "get_document",
   group: "perception",
   description:
-    "Summary of the document: size, color mode, palette (index → hex) and ramps, layers (id, name, role, props), frames (id, duration), tags, rig. No pixels. Call this first.",
+    "Summary of the document: size, color mode, palette (index → hex) and ramps, layers (id, name, role, props), frames (id, duration), tags, slices, rig. No pixels. Call this first.",
   input: z.object({}),
   mutates: false,
   run(host) {
@@ -50,20 +51,36 @@ export const getDocument = defineTool({
       colorMode: s.colorMode,
       palette: s.palette.colors.map((c, i) => (i === 0 ? "transparent" : toHex(c))),
       ramps: s.palette.ramps,
-      layers: s.layers.map((l) => ({ id: l.id, name: l.name, role: l.role, kind: l.kind, parent: l.parentId, visible: l.visible, locked: l.locked, alphaLock: l.alphaLock, opacity: l.opacity, blend: l.blend, clipToBelow: l.clipToBelow, exportable: l.exportable })),
+      layers: s.layers.map((l) => ({
+        id: l.id,
+        name: l.name,
+        role: l.role,
+        kind: l.kind,
+        parent: l.parentId,
+        visible: l.visible,
+        locked: l.locked,
+        alphaLock: l.alphaLock,
+        opacity: l.opacity,
+        blend: l.blend,
+        clipToBelow: l.clipToBelow,
+        exportable: l.exportable,
+      })),
       frames: s.frames.map((f, i) => ({ index: i, id: f.id, durationMs: f.durationMs })),
       tags: s.tags,
+      slices: s.slices,
       rig: s.rig ? { parts: s.rig.parts, posedFrames: Object.keys(s.rig.poses).length } : null,
     };
     return ok(text(JSON.stringify(summary)));
   },
 });
 
+const MAX_VIEW_OUT_SIDE = 2048;
+
 export const view = defineTool({
   name: "view",
   group: "perception",
   description:
-    "Render the canvas as an image with a pixel grid and coordinate labels (top/left margins). Use region to zoom into an area; scale 'auto' fits ~768px. Use tiled to check seamless tiles. Always look before and after major steps.",
+    "Render the canvas as an image with a pixel grid and coordinate labels (top/left margins). Use region to zoom into an area; scale 'auto' fits ~768px (explicit scale capped to keep output ≤2048px). Use tiled to check seamless tiles. Always look before and after major steps.",
   input: z.object({
     frame: FrameRef.optional(),
     layers: LayersSel,
@@ -72,7 +89,7 @@ export const view = defineTool({
     grid: z.boolean().optional().describe("Grid + coordinate labels (default true when scale ≥ 6)"),
     onion: z.boolean().optional().describe("Show previous (red) and next (blue) frames faintly"),
     tiled: z.boolean().optional().describe("Repeat 3×3 to check seamless tiling"),
-    bg: z.string().optional().describe('Background "#rrggbb" instead of checkerboard'),
+    bg: z.string().optional().describe('Background "#rrggbb" or "#rgb" instead of checkerboard'),
   }),
   mutates: false,
   run(host, i) {
@@ -85,10 +102,32 @@ export const view = defineTool({
     if (i.region) img = crop(img, r.x, r.y, r.w, r.h);
     if (i.tiled) img = tile3(img);
     if (i.bg) img = flatten(img, i.bg);
-    const k = i.scale === undefined || i.scale === "auto" ? Math.min(24, autoScale(img.width, img.height)) : i.scale;
+    const auto = i.scale === undefined || i.scale === "auto";
+    if (auto && Math.max(img.width, img.height) > 1024) {
+      const ds = 1024 / Math.max(img.width, img.height);
+      const dw = Math.max(1, Math.round(img.width * ds)), dh = Math.max(1, Math.round(img.height * ds));
+      const ddata = new Uint8ClampedArray(dw * dh * 4);
+      for (let y = 0; y < dh; y++)
+        for (let x = 0; x < dw; x++) {
+          const sx = Math.min(img.width - 1, Math.floor(x / ds)), sy = Math.min(img.height - 1, Math.floor(y / ds));
+          ddata.set(img.data.subarray((sy * img.width + sx) * 4, (sy * img.width + sx) * 4 + 4), (y * dw + x) * 4);
+        }
+      const out = renderForAI({ width: dw, height: dh, data: ddata }, { scale: 1, grid: false, coords: false, checker: !i.bg });
+      return ok(
+        text(`frame ${frameIndex(s, f)} (${f.id}), region ${r.x},${r.y} ${r.w}x${r.h}, downscaled to ${dw}x${dh} (use region + scale to inspect details)`),
+        image(out),
+      );
+    }
+    const maxSafeK = Math.max(1, Math.floor(MAX_VIEW_OUT_SIDE / Math.max(1, Math.max(img.width, img.height))));
+    const rawK = auto ? Math.min(24, autoScale(img.width, img.height)) : (i.scale as number);
+    const k = Math.min(rawK, maxSafeK);
+    const clampedNote = !auto && k < rawK ? ` (clamped from ${rawK}x to fit ≤${MAX_VIEW_OUT_SIDE}px)` : "";
     const g = i.grid ?? k >= 6;
     const out = renderForAI(img, { scale: k, grid: g, coords: g && !i.tiled, origin: [r.x, r.y], checker: !i.bg });
-    return ok(text(`frame ${frameIndex(s, f)} (${f.id}), region ${r.x},${r.y} ${r.w}x${r.h}, scale ${k}x${g ? ", grid on (labels = sprite coords)" : ""}`), image(out));
+    return ok(
+      text(`frame ${frameIndex(s, f)} (${f.id}), region ${r.x},${r.y} ${r.w}x${r.h}, scale ${k}x${clampedNote}${g ? ", grid on (labels = sprite coords)" : ""}`),
+      image(out),
+    );
   },
 });
 
@@ -104,8 +143,8 @@ function tile3(img: Image): Image {
 }
 
 function flatten(img: Image, bg: string): Image {
-  const c = parseInt(bg.replace("#", "").padEnd(6, "0").slice(0, 6), 16);
-  const br = (c >> 16) & 255, bgc = (c >> 8) & 255, bb = c & 255;
+  const packed = parseHexColor(bg);
+  const [br, bgc, bb] = unpack(packed);
   const data = new Uint8ClampedArray(img.data.length);
   for (let i = 0; i < img.data.length; i += 4) {
     const a = img.data[i + 3]! / 255;
@@ -163,15 +202,39 @@ export const readPixels = defineTool({
   },
 });
 
+/** Detect stair-stepped banding where parallel color transitions align at exact step corners (often pillow shading). */
+function detectBanding(values: Uint32Array, w: number, h: number, limit = 40): [number, number][] {
+  const out: [number, number][] = [];
+  for (let y = 1; y < h - 2 && out.length < limit; y++) {
+    for (let x = 1; x < w - 2 && out.length < limit; x++) {
+      const a = values[y * w + x]!;
+      const b = values[y * w + (x + 1)]!;
+      const c = values[(y + 1) * w + x]!;
+      const d = values[(y + 1) * w + (x + 1)]!;
+      // Classic 2x2 hug/banding corner: 3 distinct opaque colors hugging in parallel steps
+      if (!a || !b || !c || !d) continue;
+      if (a !== b && c !== d && a !== c && b !== d) {
+        // Check if aligned along a vertical or horizontal seam extending another pixel
+        const upSame = values[(y - 1) * w + x] === a && values[(y - 1) * w + (x + 1)] === b;
+        const leftSame = values[y * w + (x - 1)] === a && values[(y + 1) * w + (x - 1)] === c;
+        if (upSame || leftSame) {
+          out.push([x, y]);
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export const analyze = defineTool({
   name: "analyze",
   group: "perception",
   description:
-    "Quality checks with pixel coordinates: colors (usage counts), orphans (isolated pixels), doubles (L-corners in 1px lines), silhouette (bbox, fill, islands), contrast (low-contrast neighbor pairs). Run on the flattened frame or one layer.",
+    "Quality checks with pixel coordinates: colors (usage counts), orphans (noise pixels; high-contrast eye glints/features are kept separately), doubles (L-corners in 1px lines), silhouette (bbox, fill, islands), contrast (horizontal + vertical low-contrast neighbor pairs), jaggies (silhouette steps whose lengths jump, e.g. runs 3-1-2; 2-1-2 on a long straight slope is normal), banding (aligned color-step hugging), ramps (defined ramp usage + unmapped colors). Run on the flattened frame or one layer.",
   input: z.object({
     frame: FrameRef.optional(),
     layer: LayerRef.optional(),
-    checks: z.array(z.enum(["colors", "orphans", "doubles", "silhouette", "contrast"])).optional(),
+    checks: z.array(z.enum(["colors", "orphans", "doubles", "silhouette", "contrast", "jaggies", "banding", "ramps"])).optional(),
   }),
   mutates: false,
   run(host, i) {
@@ -179,7 +242,6 @@ export const analyze = defineTool({
     const f = frame(s, i.frame);
     const checks = i.checks ?? ["colors", "orphans", "doubles", "silhouette", "contrast"];
     const img = i.layer ? composite(s, f.id, { layers: [layer(s, i.layer).id], ignoreHidden: true }) : composite(s, f.id, { includeNonExportable: false });
-    // Value grid from the flattened image (packed colors) so checks work in both modes.
     const values = new Uint32Array(s.width * s.height);
     for (let p = 0; p < values.length; p++) {
       const o = p * 4;
@@ -187,32 +249,100 @@ export const analyze = defineTool({
     }
     const report: Record<string, unknown> = {};
     if (checks.includes("colors")) report.colors = colorStats(values).slice(0, 40).map((c) => ({ color: toHex(c.value), count: c.count }));
-    if (checks.includes("orphans")) report.orphans = findOrphans(values, s.width, s.height);
+    if (checks.includes("orphans")) {
+      const rawOrphans = findOrphans(values, s.width, s.height, 80);
+      const noise: [number, number][] = [];
+      const keptFeatures: [number, number][] = [];
+      const labOf = (c: number) => {
+        const [r, g, b] = unpack(c);
+        return rgbToOklab(r, g, b);
+      };
+      for (const [ox, oy] of rawOrphans) {
+        const v = values[oy * s.width + ox]!;
+        const counts = new Map<number, number>();
+        for (let dy = -1; dy <= 1; dy++)
+          for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const nx = ox + dx, ny = oy + dy;
+            const nv = nx >= 0 && ny >= 0 && nx < s.width && ny < s.height ? values[ny * s.width + nx]! : 0;
+            counts.set(nv, (counts.get(nv) ?? 0) + 1);
+          }
+        const best = [...counts].sort((a, b) => b[1] - a[1])[0]![0];
+        if (best === 0 && (counts.get(0) ?? 0) >= 7) {
+          keptFeatures.push([ox, oy]);
+          continue;
+        }
+        if (best !== 0 && Math.sqrt(labDist2(labOf(v), labOf(best))) > 0.3) {
+          keptFeatures.push([ox, oy]);
+          continue;
+        }
+        noise.push([ox, oy]);
+      }
+      report.orphans = noise.slice(0, 50);
+      if (keptFeatures.length) report.keptFeaturePixels = keptFeatures.slice(0, 20);
+    }
     if (checks.includes("doubles")) report.doubles = cleanupGrid(values, s.width, s.height, ["doubles"]).fixed.map((x) => x.at).slice(0, 50);
     if (checks.includes("silhouette")) report.silhouette = silhouette(img);
     if (checks.includes("contrast")) {
       const pairs = new Map<string, number>();
+      const checkPair = (a: number, b: number) => {
+        if (!a || !b || a === b) return;
+        const [ar, ag, ab] = unpack(a), [br, bg, bb] = unpack(b);
+        const dl = Math.abs(rgbToOklab(ar, ag, ab)[0] - rgbToOklab(br, bg, bb)[0]);
+        if (dl < 0.04) {
+          const ha = toHex(a), hb = toHex(b);
+          const key = ha < hb ? `${ha}|${hb}` : `${hb}|${ha}`;
+          pairs.set(key, (pairs.get(key) ?? 0) + 1);
+        }
+      };
       for (let y = 0; y < s.height; y++)
-        for (let x = 0; x < s.width - 1; x++) {
-          const a = values[y * s.width + x]!, b = values[y * s.width + x + 1]!;
-          if (!a || !b || a === b) continue;
-          const [ar, ag, ab] = unpack(a), [br, bg, bb] = unpack(b);
-          const dl = Math.abs(rgbToOklab(ar, ag, ab)[0] - rgbToOklab(br, bg, bb)[0]);
-          if (dl < 0.04) pairs.set(`${toHex(a)}|${toHex(b)}`, (pairs.get(`${toHex(a)}|${toHex(b)}`) ?? 0) + 1);
+        for (let x = 0; x < s.width; x++) {
+          const a = values[y * s.width + x]!;
+          if (x + 1 < s.width) checkPair(a, values[y * s.width + x + 1]!);
+          if (y + 1 < s.height) checkPair(a, values[(y + 1) * s.width + x]!);
         }
       report.lowContrastPairs = [...pairs].sort((p, q) => q[1] - p[1]).slice(0, 10).map(([k, n]) => ({ pair: k.split("|"), count: n }));
+    }
+    if (checks.includes("jaggies")) report.jaggies = detectGridJaggies(values, s.width, s.height, 40).map((j) => ({ at: j.at, runs: j.runs.join("-") }));
+    if (checks.includes("banding")) report.banding = detectBanding(values, s.width, s.height);
+    if (checks.includes("ramps")) {
+      const hexCounts = new Map<string, number>();
+      for (const c of colorStats(values)) hexCounts.set(toHex(c.value).slice(0, 7), c.count);
+      const onRampHex = new Set<string>();
+      const rampSummary = s.palette.ramps.map((r) => {
+        let pixels = 0;
+        const usedSteps: number[] = [];
+        r.indices.forEach((idx, step) => {
+          const col = s.palette.colors[idx];
+          if (!col) return;
+          const h = toHex(col).slice(0, 7);
+          onRampHex.add(h);
+          const cnt = hexCounts.get(h) ?? 0;
+          if (cnt > 0) { pixels += cnt; usedSteps.push(step); }
+        });
+        return { name: r.name, steps: r.indices.length, usedSteps, pixels };
+      });
+      const unmapped = [...hexCounts.entries()].filter(([h]) => !onRampHex.has(h)).map(([hex, count]) => ({ hex, count }));
+      report.ramps = { defined: rampSummary, unmappedColors: unmapped.slice(0, 20) };
     }
     return ok(text(JSON.stringify(report)));
   },
 });
 
+const FrameCompareSpec = z.object({ frame: FrameRef.optional(), layers: LayersSel }).strict();
+const RefCompareSpec = z
+  .object({ ref: z.string().min(1).optional(), refId: z.string().min(1).optional() })
+  .strict()
+  .refine((v) => Boolean(v.ref || v.refId), 'Pass "ref" (or "refId") with a reference id.');
+
 export const compare = defineTool({
   name: "compare",
   group: "perception",
-  description: "Compare two frames (or a frame and a reference image) side by side, as a diff (changed pixels in magenta), or overlaid at 50%. Against a reference, side mode shows the reference at full display resolution next to your sprite (not shrunk to sprite size), so check proportions, feature placement and colors there.",
+  description:
+    'Compare two frames (or a frame and a reference image: b:{ref:"ref_1"} or b:{refId:"ref_1"}) side by side, as a diff (changed pixels in magenta), or overlaid at 50%.',
   input: z.object({
-    a: z.object({ frame: FrameRef.optional(), layers: LayersSel }),
-    b: z.union([z.object({ ref: z.string() }), z.object({ frame: FrameRef.optional(), layers: LayersSel })]),
+    a: FrameCompareSpec,
+    b: z.union([RefCompareSpec, FrameCompareSpec]),
     mode: z.enum(["side", "diff", "overlay"]).optional(),
   }),
   mutates: false,
@@ -222,10 +352,15 @@ export const compare = defineTool({
     let B: Image;
     const mode = i.mode ?? "side";
     let alignNote = "";
-    if ("ref" in i.b) {
-      const ref = await host.getReference(i.b.ref);
+    const refId = "ref" in i.b || "refId" in i.b ? (i.b as { ref?: string; refId?: string }).ref ?? (i.b as { ref?: string; refId?: string }).refId : undefined;
+    if (refId) {
+      let ref: Image;
+      try {
+        ref = await host.getReference(refId);
+      } catch (e) {
+        throw new ToolError(e instanceof Error ? e.message : String(e));
+      }
       if (mode === "side") {
-        // Sprite upscaled crisp, reference box-filtered to the same display size: real detail, same framing.
         const k = Math.max(1, Math.floor(384 / Math.max(s.width, s.height)));
         const w = s.width * k, h = s.height * k, gap = 8, W = w * 2 + gap;
         const R = fitBox(ref, w, h);
@@ -236,10 +371,8 @@ export const compare = defineTool({
             data.set(A.data.subarray(so, so + 4), (y * W + x) * 4);
             data.set(R.data.subarray((y * w + x) * 4, (y * w + x) * 4 + 4), (y * W + w + gap + x) * 4);
           }
-        return ok(text(`left = sprite (${s.width}x${s.height} at ${k}x), right = reference ${i.b.ref} at the same framing`), image(renderForAI({ width: W, height: h, data }, { scale: 1, grid: false })));
+        return ok(text(`left = sprite (${s.width}x${s.height} at ${k}x), right = reference ${refId} at the same framing`), image(renderForAI({ width: W, height: h, data }, { scale: 1, grid: false })));
       }
-      // Align by content: place the reference's opaque bbox on the sprite's opaque bbox. If they are the same size
-      // (a 1:1 recreation), pixels line up exactly; otherwise the reference content is box-fitted into that box.
       const sa = silhouette(A).bbox, sr = silhouette(ref, 16).bbox;
       B = { width: A.width, height: A.height, data: new Uint8ClampedArray(A.data.length) };
       if (sa && sr) {
@@ -248,7 +381,10 @@ export const compare = defineTool({
         for (let y = 0; y < fit.height; y++) B.data.set(fit.data.subarray(y * fit.width * 4, (y + 1) * fit.width * 4), ((sa.y + y) * A.width + sa.x) * 4);
         alignNote = sr.w === sa.w && sr.h === sa.h ? " (aligned by content bbox, 1:1)" : ` (reference content ${sr.w}x${sr.h} scaled into sprite content ${sa.w}x${sa.h})`;
       }
-    } else B = composite(s, frame(s, i.b.frame).id, compositeOpts(s, i.b.layers));
+    } else {
+      const bf = i.b as z.infer<typeof FrameCompareSpec>;
+      B = composite(s, frame(s, bf.frame).id, compositeOpts(s, bf.layers));
+    }
     const k = Math.min(16, autoScale(s.width * (mode === "side" ? 2 : 1), s.height));
     if (mode === "diff") {
       const d = diffImages(A, B);
@@ -314,7 +450,7 @@ export const contactSheetTool = defineTool({
   name: "contact_sheet",
   group: "perception",
   description:
-    "All frames of a tag (or listed frames) side by side with frame numbers and optional guides (baseline = lowest pixel, center line, bbox) and onion skin. You cannot watch animations — use this to judge motion.",
+    "All frames of a tag (or listed frames) side by side with frame numbers and optional guides (baseline = lowest pixel, center line, bbox) and onion skin. Use this to judge motion.",
   input: z.object({
     tag: z.string().optional(),
     frames: z.array(FrameRef).optional(),
@@ -332,6 +468,7 @@ export const contactSheetTool = defineTool({
       if (!t) throw new ToolError(`Tag "${i.tag}" not found. Tags: ${s.tags.map((x) => x.name).join(", ") || "none"}`);
       idx = Array.from({ length: t.to - t.from + 1 }, (_, n) => t.from + n);
     } else idx = (i.frames ?? s.frames.map((_, n) => n)).map((r) => frameIndex(s, frame(s, r)));
+    if (!idx.length) throw new ToolError("No frames to render in contact_sheet.");
     const opts: Parameters<typeof contactSheet>[2] = {};
     if (i.onion !== undefined) opts.onion = i.onion;
     if (i.guides) opts.guides = i.guides;
@@ -347,8 +484,14 @@ export const motionReportTool = defineTool({
   name: "motion_report",
   group: "perception",
   description:
-    "Per-frame bbox, centroid, area, baseline and movement for a tag or frames, plus warnings (volume changes, jitter, sliding feet). Identity check (default on): every frame is compared with restFrame (default 0) and warns when a frame uses colors the rest drawing never had or its color mix drifts, the usual sign of a redrawn, off-model frame.",
-  input: z.object({ tag: z.string().optional(), frames: z.array(FrameRef).optional(), layers: z.array(LayerRef).optional(), restFrame: FrameRef.optional().describe("Rest/model frame to check identity against (default 0)") }),
+    "Per-frame bbox, centroid, area, baseline and movement for a tag or frames, plus warnings (volume changes, jitter, sliding feet, identity drift). Optionally filter by `layers` or rig `part` name.",
+  input: z.object({
+    tag: z.string().optional(),
+    frames: z.array(FrameRef).optional(),
+    layers: z.array(LayerRef).optional(),
+    part: z.string().optional().describe("Rig part name to inspect in isolation"),
+    restFrame: FrameRef.optional().describe("Rest/model frame to check identity against (default 0)"),
+  }),
   mutates: false,
   run(host, i) {
     const s = sprite(host);
@@ -359,7 +502,13 @@ export const motionReportTool = defineTool({
       idx = Array.from({ length: t.to - t.from + 1 }, (_, n) => t.from + n);
     } else idx = (i.frames ?? s.frames.map((_, n) => n)).map((r) => frameIndex(s, frame(s, r)));
     const opts: Parameters<typeof motionReport>[2] = { restFrame: frameIndex(s, frame(s, i.restFrame ?? 0)) };
-    if (i.layers) opts.layers = i.layers.map((r) => layer(s, r).id);
+    if (i.part) {
+      const p = s.rig?.parts.find((x) => x.name === i.part || x.id === i.part);
+      if (!p) throw new ToolError(`Rig part "${i.part}" not found.`);
+      opts.layers = [p.layerId];
+    } else if (i.layers) {
+      opts.layers = i.layers.map((r) => layer(s, r).id);
+    }
     return ok(text(JSON.stringify(motionReport(s, idx, opts))));
   },
 });
@@ -368,7 +517,7 @@ export const lightPreview = defineTool({
   name: "light_preview",
   group: "lighting",
   description:
-    "Preview the sprite under dynamic point lights using its normal layer (role 'normal'; auto-generated from the silhouette when absent). pos = [x, y, height] in sprite pixels.",
+    "Preview the sprite under dynamic point lights using its normal layer (role 'normal' in rgba mode; auto-generated from silhouette otherwise). pos = [x, y, height] in sprite pixels.",
   input: z.object({
     frame: FrameRef.optional(),
     lights: z.array(z.object({ pos: z.tuple([z.number(), z.number(), z.number()]), color: z.string().optional(), radius: z.number().positive() })).min(1),
@@ -380,20 +529,25 @@ export const lightPreview = defineTool({
     const f = frame(s, i.frame);
     const diffuse = composite(s, f.id, { includeNonExportable: false });
     const nl = s.layers.find((l) => l.role === "normal");
+    const useNormalLayer = Boolean(nl && s.colorMode === "rgba");
     let normals: Uint32Array;
-    if (nl && s.colorMode === "rgba") normals = readGrid(s, nl.id, f.id) as Uint32Array;
+    if (useNormalLayer && nl) normals = readGrid(s, nl.id, f.id) as Uint32Array;
     else {
       const solid = new Uint8Array(s.width * s.height);
       for (let p = 0; p < solid.length; p++) solid[p] = diffuse.data[p * 4 + 3]! > 0 ? 1 : 0;
       normals = normalMap(heightFromSilhouette(solid, s.width, s.height), solid, s.width, s.height);
     }
     const lights = i.lights.map((L) => {
-      const c = parseInt((L.color ?? "#ffffff").replace("#", "").slice(0, 6), 16);
-      return { pos: L.pos, radius: L.radius, color: [(c >> 16) & 255, (c >> 8) & 255, c & 255] as [number, number, number] };
+      const packed = parseHexColor(L.color ?? "#ffffff");
+      const [r, g, b] = unpack(packed);
+      return { pos: L.pos, radius: L.radius, color: [r, g, b] as [number, number, number] };
     });
     const lit = lightImage(diffuse, normals, lights, i.ambient ?? 0.25);
     const k = Math.min(16, autoScale(s.width, s.height, 512));
-    return ok(text(nl ? `using normal layer "${nl.name}"` : "no normal layer: using auto normals from silhouette"), image(renderForAI(lit, { scale: k, grid: false })));
+    return ok(
+      text(useNormalLayer && nl ? `using normal layer "${nl.name}"` : "no usable normal layer: using auto normals from silhouette"),
+      image(renderForAI(lit, { scale: k, grid: false })),
+    );
   },
 });
 
@@ -401,7 +555,7 @@ export const analyzeStyle = defineTool({
   name: "analyze_style",
   group: "perception",
   description:
-    "Inspect the existing artwork's style and anatomy landmarks: content bbox, topEdge/bottomEdge anchors (e.g. head top for placing a hat), horizontal symmetry, outline style & colors, estimated light direction, shading style, and active palette indices/ramps. Call this before adding onto or editing existing user art.",
+    "Inspect the existing artwork's style and anatomy landmarks: content bbox, topEdge/bottomEdge anchors, horizontal symmetry, outline style & colors, estimated light direction, shading style, and active palette indices/ramps. Call this before adding onto or editing existing user art.",
   input: z.object({
     frame: FrameRef.optional(),
     layers: LayersSel,
@@ -414,10 +568,11 @@ export const analyzeStyle = defineTool({
     const w = s.width, h = s.height;
 
     const opaque = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && img.data[(y * w + x) * 4 + 3]! >= 16;
-    const lumAt = (x: number, y: number) => {
+    const labAt = (x: number, y: number) => {
       const o = (y * w + x) * 4;
-      return rgbToOklab(img.data[o]!, img.data[o + 1]!, img.data[o + 2]!)[0];
+      return rgbToOklab(img.data[o]!, img.data[o + 1]!, img.data[o + 2]!);
     };
+    const lumAt = (x: number, y: number) => labAt(x, y)[0];
     const hexAt = (x: number, y: number) => {
       const o = (y * w + x) * 4;
       const p = ((img.data[o]! << 24) | (img.data[o + 1]! << 16) | (img.data[o + 2]! << 8) | img.data[o + 3]!) >>> 0;
@@ -428,7 +583,9 @@ export const analyzeStyle = defineTool({
     const colorCounts = new Map<string, number>();
     const borderColors = new Map<string, number>();
     let borderCount = 0, darkBorder = 0, interiorDarkerCount = 0;
-    let gx = 0, gy = 0, gradSamples = 0;
+    // Same-material gradient samples avoid albedo bias (e.g. light hair over dark boots).
+    let mgx = 0, mgy = 0, matSamples = 0;
+    let agx = 0, agy = 0, allSamples = 0;
 
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
@@ -447,14 +604,32 @@ export const analyzeStyle = defineTool({
           borderCount++;
           borderColors.set(hex, (borderColors.get(hex) ?? 0) + 1);
           if (l < 0.28) darkBorder++;
-          // Compare border luminance to opaque interior neighbor
           const ns = [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]] as const;
           for (const [nx, ny] of ns) {
             if (opaque(nx, ny) && lumAt(nx, ny) - l > 0.12) { interiorDarkerCount++; break; }
           }
         } else {
-          if (opaque(x - 1, y) && opaque(x + 1, y)) { gx += lumAt(x + 1, y) - lumAt(x - 1, y); gradSamples++; }
-          if (opaque(x, y - 1) && opaque(x, y + 1)) { gy += lumAt(x, y + 1) - lumAt(x, y - 1); gradSamples++; }
+          // Luminance gradient: lum(x+1) - lum(x-1) is POSITIVE when right is brighter, NEGATIVE when left is brighter.
+          if (opaque(x - 1, y) && opaque(x + 1, y)) {
+            const left = labAt(x - 1, y), right = labAt(x + 1, y);
+            const dxL = right[0] - left[0];
+            agx += dxL;
+            allSamples++;
+            if (Math.hypot(right[1] - left[1], right[2] - left[2]) < 0.09) {
+              mgx += dxL;
+              matSamples++;
+            }
+          }
+          if (opaque(x, y - 1) && opaque(x, y + 1)) {
+            const up = labAt(x, y - 1), down = labAt(x, y + 1);
+            const dyL = down[0] - up[0];
+            agy += dyL;
+            allSamples++;
+            if (Math.hypot(down[1] - up[1], down[2] - up[2]) < 0.09) {
+              mgy += dyL;
+              matSamples++;
+            }
+          }
         }
       }
     }
@@ -481,14 +656,18 @@ export const analyzeStyle = defineTool({
     const edgeContrastRatio = borderCount ? interiorDarkerCount / borderCount : 0;
     const outlineStyle = darkRatio >= 0.45 ? "dark" : edgeContrastRatio >= 0.45 ? "selout" : "none";
 
-    // Light vector points toward brighter side (negative luminance gradient)
+    // Positive luminance gradient (gx, gy) points toward the brighter side (toward the light source!).
+    // E.g. top-left lighting: top/left are brighter than bottom/right => lum(x+1)-lum(x-1) < 0 (lx < 0 => "left"), lum(y+1)-lum(y-1) < 0 (ly < 0 => "top") => "top-left".
     let lightDirection = "flat";
-    if (gradSamples > 0) {
-      const lx = -gx / gradSamples, ly = -gy / gradSamples;
+    const useMat = matSamples >= 4;
+    const samples = useMat ? matSamples : allSamples;
+    if (samples > 0) {
+      const lx = (useMat ? mgx : agx) / samples;
+      const ly = (useMat ? mgy : agy) / samples;
       const mag = Math.hypot(lx, ly);
-      if (mag > 0.015) {
-        const horiz = Math.abs(lx) > 0.01 ? (lx > 0 ? "right" : "left") : "";
-        const vert = Math.abs(ly) > 0.01 ? (ly > 0 ? "bottom" : "top") : "";
+      if (mag > 0.012) {
+        const horiz = Math.abs(lx) > 0.008 ? (lx > 0 ? "right" : "left") : "";
+        const vert = Math.abs(ly) > 0.008 ? (ly > 0 ? "bottom" : "top") : "";
         lightDirection = vert && horiz ? `${vert}-${horiz}` : vert || horiz || "flat";
       }
     }

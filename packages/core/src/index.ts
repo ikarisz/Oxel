@@ -11,6 +11,7 @@ export * from "./codec/patch";
 export * from "./codec/serialize";
 export * from "./codec/chargrid";
 export * from "./codec/pxl";
+export * from "./codec/oxcel";
 
 export * from "./raster/primitives";
 export * from "./raster/to-patch";
@@ -32,6 +33,9 @@ export * from "./ops/rig";
 export * from "./ops/restyle";
 export * from "./ops/texture";
 export * from "./ops/font";
+export * from "./ops/selection";
+export * from "./ops/layers";
+export * from "./ops/human-art";
 
 export * from "./render/sheet";
 

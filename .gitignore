@@ -10,6 +10,7 @@ bench/out
 coverage
 coverage
 apps/desktop/src-tauri/target
+apps/desktop/src-tauri/target-build/
 apps/desktop/src-tauri/gen
 .claude/settings.local.json
 

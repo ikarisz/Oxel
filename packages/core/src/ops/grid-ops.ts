@@ -41,6 +41,96 @@ export function outlineMask(solid: Uint8Array, w: number, h: number, mode: "outs
   return out;
 }
 
+export interface AutoOutlineOptions {
+  mode?: "outside" | "inside";
+  corners?: boolean;
+  /** Flat outline color (or fallback when a selout neighbor is not on any ramp). */
+  color?: number;
+  /** Selective outline: choose outline color per pixel from the adjacent shape color's ramp. */
+  selout?: boolean;
+  /** Palette ramps ordered dark → light (used when selout is true). */
+  ramps?: Ramp[];
+  /**
+   * Direction toward the light source (e.g. LIGHT_DIRS.tl = [-1, -1]).
+   * When provided with selout:true:
+   * - Lit edges (facing light) step brighter on the ramp (softer contour).
+   * - Shadow edges (facing away from light) use the darkest ramp step.
+   */
+  lightDir?: Dir;
+  /** Existing target grid to write onto (ignored when `clearTarget: true`). */
+  target?: Grid;
+  /** When true, clears existing target pixels instead of compositing additively over stale outlines. */
+  clearTarget?: boolean;
+}
+
+/**
+ * Generate a 1px outline grid around (or inside) `shape`.
+ * Supports flat color, classic selout, light-aware selout (`lightDir`), and `clearTarget`.
+ */
+export function autoOutlineGrid(shape: Grid, w: number, h: number, o: AutoOutlineOptions = {}): Grid {
+  const mode = o.mode ?? "outside";
+  const corners = o.corners ?? false;
+  const flat = o.color ?? 0;
+  const idx = o.selout ? rampIndex(o.ramps ?? []) : null;
+  const light = o.lightDir ? normalize(o.lightDir) : null;
+  const solid = solidMask(shape);
+  const m = outlineMask(solid, w, h, mode, corners);
+  const out = o.clearTarget || !o.target ? like(shape) : (o.target.slice() as Grid);
+  const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? shape[y * w + x]! : 0);
+
+  for (let p = 0; p < m.length; p++) {
+    if (!m[p]) continue;
+    let v = flat;
+    if (idx) {
+      const x = p % w, y = (p / w) | 0;
+      let nb = mode === "inside" ? shape[p]! : 0;
+      let nx = 0, ny = 0;
+      for (let di = 0; di < N8.length; di++) {
+        const [dx, dy] = N8[di]!;
+        const nv = at(x + dx, y + dy);
+        const weight = di < 4 ? 2 : 1;
+        if (mode === "outside") {
+          if (nv) {
+            if (!nb) nb = nv;
+            nx -= dx * weight;
+            ny -= dy * weight;
+          }
+        } else {
+          if (!nv) {
+            nx += dx * weight;
+            ny += dy * weight;
+          }
+        }
+      }
+      const hit = nb ? idx.get(nb) : undefined;
+      if (hit) {
+        if (light) {
+          const nlen = Math.hypot(nx, ny);
+          const dot = nlen > 0 ? (nx / nlen) * light[0] + (ny / nlen) * light[1] : 0;
+          const L = hit.ramp.indices.length;
+          if (dot > 0.3) {
+            // Lit edge: brighter than shadow edge, 1 step darker than fill when headroom allows.
+            const pos = L <= 2 ? L - 1 : Math.max(1, Math.min(L - 2, hit.pos - 1));
+            v = hit.ramp.indices[pos]!;
+          } else if (dot < -0.3) {
+            // Shadow edge: darkest step on ramp.
+            v = hit.ramp.indices[0]!;
+          } else {
+            // Neutral/perpendicular edge: intermediate dark on 5+ step ramps, darkest on compact ramps.
+            const pos = L >= 5 ? Math.max(0, Math.min(1, hit.pos - 2)) : 0;
+            v = hit.ramp.indices[pos]!;
+          }
+        } else {
+          v = hit.ramp.indices[0]!;
+        }
+      }
+      if (!v) v = flat;
+    }
+    if (v) out[p] = v;
+  }
+  return out;
+}
+
 /** Map each value to a ramp + position so shading can move along ramps. */
 export function rampIndex(ramps: Ramp[]): Map<number, { ramp: Ramp; pos: number }> {
   const m = new Map<number, { ramp: Ramp; pos: number }>();
@@ -61,13 +151,15 @@ export interface ShadeOptions {
   /** Shadow depth levels (1..3). */
   levels: number;
   style: "cel" | "dither" | "soft";
-  /** Thickness in pixels of each band. */
+  /** Thickness in pixels of each band (auto-scaled down to local part thickness for thin limbs/plumes). */
   band?: number;
   highlight?: boolean;
   rim?: boolean;
   ao?: boolean;
   /** Optional height grid (0..255, same size) — higher = closer to viewer. */
   height?: ArrayLike<number>;
+  /** Keep pre-drawn dark interior folds/creases intact (default true). */
+  preserveFolds?: boolean;
 }
 
 /**
@@ -75,34 +167,66 @@ export interface ShadeOptions {
  * ready to paint on a shade layer above the base.
  * A pixel is in shadow when stepping away from the light leaves the shape quickly,
  * lit when stepping toward the light leaves it quickly.
+ * Local part thickness along the light ray scales down `band` so thin limbs/plumes never flood or invert,
+ * and pre-drawn dark interior folds are preserved.
  */
 export function shadeGrid(base: Grid, w: number, h: number, ramps: Ramp[], o: ShadeOptions): Grid {
   const out = like(base);
   const idx = rampIndex(ramps);
+  const levels = Math.max(1, Math.min(3, Math.round(o.levels)));
   const band = Math.max(1, o.band ?? Math.max(1, Math.round(Math.min(w, h) / 12)));
+  const preserveFolds = o.preserveFolds !== false;
   const [lx, ly] = normalize(o.light);
   const inside = (x: number, y: number) => x >= 0 && y >= 0 && x < w && y < h && base[y * w + x] !== 0;
   const distTo = (x: number, y: number, dx: number, dy: number, max: number) => {
     for (let d = 1; d <= max; d++) if (!inside(Math.round(x + dx * d), Math.round(y + dy * d))) return d;
     return max + 1;
   };
-  const maxD = band * (o.levels + 1);
+  const maxD = band * (levels + 1);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
       const v = base[y * w + x]!;
       if (!v) continue;
+      const hit = idx.get(v);
+      if (!hit) continue;
+
+      // Preserve pre-drawn dark interior folds/creases: if >= 2 same-ramp 4-neighbors are brighter, leave untouched.
+      if (preserveFolds) {
+        let brighterSameRamp = 0;
+        for (const [dx, dy] of N4) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+          const nv = base[ny * w + nx]!;
+          if (!nv || nv === v) continue;
+          const nhit = idx.get(nv);
+          if (nhit && nhit.ramp === hit.ramp && nhit.pos > hit.pos) brighterSameRamp++;
+        }
+        if (brighterSameRamp >= 2) continue;
+      }
+
       let shift = 0;
       const away = distTo(x, y, -lx, -ly, maxD);
       const toward = distTo(x, y, lx, ly, maxD);
-      let level = Math.ceil((maxD + 1 - away) / band) - 1;
+      // Local thickness along the light ray prevents thin limbs/plumes from flooding or inverting.
+      const localSpan = away + toward - 1;
+      const localBand = Math.max(1, Math.min(band, Math.floor(localSpan / (levels + 1))));
+      const localMaxD = localBand * (levels + 1);
+      const localLevels = localSpan <= 1 ? 0 : localSpan <= 2 ? Math.min(1, levels) : levels;
+
+      let level = localLevels > 0 && toward > away
+        ? Math.ceil((localMaxD + 1 - away) / localBand) - 1
+        : 0;
       if (o.height) level += Math.round((128 - o.height[y * w + x]!) / 96);
-      level = Math.max(0, Math.min(o.levels, level));
+      level = Math.max(0, Math.min(localLevels, level));
+
       if (level > 0) {
-        if (o.style === "dither" && (maxD + 1 - away) % band === 1 && (x + y) % 2) level--;
+        if (o.style === "dither" && (localMaxD + 1 - away) % localBand === 1 && (x + y) % 2) level--;
         shift = -level;
-      } else if (o.highlight !== false && toward <= 1) shift = 1;
-      if (o.rim && shift < 0 && away <= 1 && toward > band) shift = 0;
-      if (o.ao && y < h - 1 && !inside(x, y + 1) && shift === 0) shift = -1;
+      } else if (o.highlight !== false && toward <= 1) {
+        shift = 1;
+      }
+      if (o.rim && shift < 0 && away <= 1 && toward > localBand) shift = 0;
+      if (o.ao && y < h - 1 && !inside(x, y + 1) && shift === 0 && toward > 1) shift = -1;
       if (o.style === "soft" && shift === -1 && (x + y) % 2 === 0 && level === 1) shift = 0;
       if (shift === 0) continue;
       const nv = shiftOnRamp(v, shift, idx);
@@ -120,14 +244,16 @@ const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 const BAYER2 = [0, 2, 3, 1];
 export type DitherPattern = "checker" | "bayer2" | "bayer4" | "lines-h" | "lines-v";
 
-/** Threshold for (x,y) in [0,1) for an ordered-dither pattern. */
+const mod = (n: number, m: number) => ((n % m) + m) % m;
+
+/** Threshold for (x,y) in [0,1) for an ordered-dither pattern. Works cleanly for negative coordinates. */
 export function ditherThreshold(p: DitherPattern, x: number, y: number): number {
   switch (p) {
-    case "checker": return (x + y) % 2 ? 0.75 : 0.25;
-    case "bayer2": return (BAYER2[(y % 2) * 2 + (x % 2)]! + 0.5) / 4;
-    case "bayer4": return (BAYER4[(y % 4) * 4 + (x % 4)]! + 0.5) / 16;
-    case "lines-h": return y % 2 ? 0.75 : 0.25;
-    case "lines-v": return x % 2 ? 0.75 : 0.25;
+    case "checker": return mod(x + y, 2) ? 0.75 : 0.25;
+    case "bayer2": return (BAYER2[mod(y, 2) * 2 + mod(x, 2)]! + 0.5) / 4;
+    case "bayer4": return (BAYER4[mod(y, 4) * 4 + mod(x, 4)]! + 0.5) / 16;
+    case "lines-h": return mod(y, 2) ? 0.75 : 0.25;
+    case "lines-v": return mod(x, 2) ? 0.75 : 0.25;
   }
 }
 
@@ -146,7 +272,7 @@ export function ditherFill(mask: ArrayLike<number>, w: number, h: number, from: 
 export interface CleanupReport {
   grid: Grid;
   fixed: { rule: string; at: [number, number] }[];
-  /** High-contrast lone pixels kept as features (only when a palette is given). */
+  /** High-contrast lone pixels kept as features (only when a palette is given or grid is RGBA). */
   kept?: [number, number][];
 }
 
@@ -154,15 +280,26 @@ export interface CleanupReport {
  * Cleanup rules:
  * - orphans: single pixels whose 8 neighbors all differ → replaced with the most common neighbor value
  * - doubles: L-corner pixels in 1px lines (pixel-perfect pass) → set to the surrounding background
- * With `palette` (indexed grids), a lone pixel that contrasts strongly with the color that would replace it
- * is kept as a deliberate feature (pupil, eye glint, button, freckle) instead of being smoothed away.
+ * With `palette` (indexed grids) or RGBA Uint32Array grids, a lone pixel that contrasts strongly
+ * with the color that would replace it is kept as a deliberate feature (pupil, eye glint, button, freckle).
  */
 export function cleanupGrid(g: Grid, w: number, h: number, rules: ("orphans" | "doubles")[], opts: { palette?: Color[] } = {}): CleanupReport {
   const out = g.slice() as Grid;
   const fixed: CleanupReport["fixed"] = [];
   const kept: [number, number][] = [];
-  const labs = opts.palette?.map((c) => { const [r, gg, b] = unpack(c); return rgbToOklab(r, gg, b); });
-  const contrast = (a: number, b: number) => (labs?.[a] && labs[b] ? Math.sqrt(labDist2(labs[a]!, labs[b]!)) : 0);
+  const isRgba = g instanceof Uint32Array;
+  const labs = !isRgba
+    ? opts.palette?.map((c) => { const [r, gg, b] = unpack(c); return rgbToOklab(r, gg, b); })
+    : undefined;
+  const contrast = (a: number, b: number) => {
+    if (isRgba) {
+      const [ar, ag, ab] = unpack(a);
+      const [br, bg, bb] = unpack(b);
+      return Math.sqrt(labDist2(rgbToOklab(ar, ag, ab), rgbToOklab(br, bg, bb)));
+    }
+    if (!labs || a < 0 || b < 0 || a >= labs.length || b >= labs.length) return 0;
+    return Math.sqrt(labDist2(labs[a]!, labs[b]!));
+  };
   const at = (a: Grid, x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? a[y * w + x]! : 0);
   if (rules.includes("orphans")) {
     for (let y = 0; y < h; y++)
@@ -261,23 +398,68 @@ export function scale2x(g: Grid, w: number, h: number): Grid {
 }
 
 /**
- * RotSprite-style rotation: upscale 8× with Scale2x, rotate by nearest sampling, sample back at 1×.
+ * RotSprite-style rotation:
+ * - Lossless exact fast path for 0°/90°/180°/270° (no EPX or float trig).
+ * - Crops to the non-empty bounding box before Scale2x to avoid OOM on large canvases.
  * Rotates around pivot (px, py) in source pixel coordinates; output keeps size w×h.
  */
 export function rotateGrid(g: Grid, w: number, h: number, deg: number, px = w / 2, py = h / 2): Grid {
-  const rad = (deg * Math.PI) / 180;
+  if (!Number.isFinite(deg)) return g.slice() as Grid;
   const q = ((deg % 360) + 360) % 360;
   if (q === 0) return g.slice() as Grid;
-  let big = g, bw = w, bh = h;
-  for (let i = 0; i < 3; i++) { big = scale2x(big, bw, bh); bw *= 2; bh *= 2; }
-  const cos = Math.cos(rad), sin = Math.sin(rad);
   const out = like(g);
+
+  // Lossless fast path for orthogonal angles (90°, 180°, 270°).
+  if (q === 90 || q === 180 || q === 270) {
+    const cos = q === 180 ? -1 : 0;
+    const sin = q === 90 ? 1 : q === 270 ? -1 : 0;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const cx = x + 0.5 - px, cy = y + 0.5 - py;
+        const sx = Math.floor(cos * cx + sin * cy + px);
+        const sy = Math.floor(-sin * cx + cos * cy + py);
+        if (sx >= 0 && sy >= 0 && sx < w && sy < h) out[y * w + x] = g[sy * w + sx]!;
+      }
+    return out;
+  }
+
+  // Crop to non-empty bounding box (+1px border so Scale2x sees surrounding empty space).
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++)
+      if (g[y * w + x]) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+  if (maxX < minX) return out;
+
+  const x0 = Math.max(0, minX - 1), y0 = Math.max(0, minY - 1);
+  const x1 = Math.min(w - 1, maxX + 1), y1 = Math.min(h - 1, maxY + 1);
+  const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+  const cropped = like(g, cw * ch);
+  for (let y = 0; y < ch; y++) {
+    const srcOff = (y0 + y) * w + x0;
+    cropped.set(g.subarray(srcOff, srcOff + cw), y * cw);
+  }
+
+  // Adaptive Scale2x steps keep peak memory bounded even on huge (e.g. 2048x2048) filled canvases.
+  const area = cw * ch;
+  const steps = area <= 65536 ? 3 : area <= 262144 ? 2 : area <= 1048576 ? 1 : 0;
+  let big: Grid = cropped, bw = cw, bh = ch;
+  for (let i = 0; i < steps; i++) { big = scale2x(big, bw, bh); bw *= 2; bh *= 2; }
+  const mult = 1 << steps;
+
+  const rad = (deg * Math.PI) / 180;
+  const cos = Math.cos(rad), sin = Math.sin(rad);
   for (let y = 0; y < h; y++)
     for (let x = 0; x < w; x++) {
-      // Inverse-rotate the destination pixel center into source space.
+      // Inverse-rotate the destination pixel center into cropped source space.
       const cx = x + 0.5 - px, cy = y + 0.5 - py;
-      const sx = cos * cx + sin * cy + px, sy = -sin * cx + cos * cy + py;
-      const bx = Math.floor(sx * 8), by = Math.floor(sy * 8);
+      const sx = cos * cx + sin * cy + px - x0;
+      const sy = -sin * cx + cos * cy + py - y0;
+      const bx = Math.floor(sx * mult), by = Math.floor(sy * mult);
       if (bx < 0 || by < 0 || bx >= bw || by >= bh) continue;
       out[y * w + x] = big[by * bw + bx]!;
     }

@@ -1,4 +1,4 @@
-import { allTools, ASK_USER, guide, toMcpTools, type ToolDef, type ToolResult } from "@oxel/agent-tools";
+import { allTools, ASK_USER, executeTool, guide, toMcpTools, type ToolDef, type ToolResult } from "@oxel/agent-tools";
 import { toBase64 } from "@oxel/core";
 
 /**
@@ -39,6 +39,9 @@ export const mcpContent = (r: ToolResult) => r.content.map((c) => (c.type === "t
 const err = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
 
 async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
+  if (msg.params !== undefined && (typeof msg.params !== "object" || msg.params === null || Array.isArray(msg.params))) {
+    throw Object.assign(new Error("Invalid params: expected an object"), { code: -32602 });
+  }
   switch (msg.method) {
     case "initialize": {
       const reqVer = typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : "";
@@ -47,7 +50,7 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "oxel", version: host.version },
         instructions:
-          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. FIRST call guide once: it is Oxel's working method and playbooks, and following it is what keeps results on-model. Then document_status (or new_document / create_sprite when nothing is open). References: analyze_reference. Editing existing art: analyze_style + view + read_pixels first. Animation: build and verify one rest drawing on frame 0, cut parts with split_layer, rig, motion_template, rig_bake; never redraw frames freehand; gate with contact_sheet + motion_report until it reports no identity warnings. Coordinates are sprite pixels from top-left; palette index 0 is transparent. Save with save_document and export with export_file when asked.",
+          "Oxel is a local pixel-art and sprite-animation workstation. Tools act live on the document open in the Oxel window. FIRST call guide once (Oxel Artist Skill, vague-prompt defaults, playbooks, checklist). Use run_pixel_script to build palettes, layers, base shapes, shading, selout, rigs, and baked animations in 1–2 atomic calls (70–90% fewer tokens), then inspect with view/contact_sheet/analyze/motion_report and hand-refine surgically with paint_grid/draw. Keep frame 0 as the rest model. Coordinates are sprite pixels from top-left; palette index 0 is transparent.",
       };
     }
     case "ping":
@@ -56,7 +59,11 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
       return { tools: mcpToolList(host) };
     case "tools/call": {
       const name = String(msg.params?.name ?? "");
-      const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
+      const rawArgs = msg.params?.arguments;
+      if (rawArgs !== undefined && (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))) {
+        throw Object.assign(new Error("Invalid params: arguments must be an object"), { code: -32602 });
+      }
+      const args = (rawArgs ?? {}) as Record<string, unknown>;
       const extra = host.extra.find((t) => t.name === name);
       try {
         if (extra) {
@@ -64,8 +71,8 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
           return { content: mcpContent(r), ...(r.isError ? { isError: true } : {}) };
         }
         if (name === guide.name) {
-          const r = await guide.run(undefined as never, guide.input.parse(args));
-          return { content: mcpContent(r) };
+          const r = await executeTool([guide as unknown as ToolDef], undefined as never, guide.name, args);
+          return { content: mcpContent(r), ...(r.isError ? { isError: true } : {}) };
         }
         if (!mcpTools().some((t) => t.name === name)) return err(`Unknown tool ${name}`);
         const r = await host.callTool(name, args);
@@ -81,14 +88,17 @@ async function handle(msg: Rpc, host: McpHost): Promise<unknown> {
 
 /** Handle one JSON-RPC body (single message or batch). Returns null for notifications only. */
 export async function handleMcp(body: unknown, host: McpHost): Promise<unknown | null> {
+  if (Array.isArray(body) && body.length === 0) {
+    return { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } };
+  }
   const msgs = (Array.isArray(body) ? body : [body]) as Rpc[];
   const out: unknown[] = [];
   for (const m of msgs) {
-    if (!m || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
-      out.push({ jsonrpc: "2.0", id: m?.id ?? null, error: { code: -32600, message: "Invalid Request" } });
+    if (!m || typeof m !== "object" || m.jsonrpc !== "2.0" || typeof m.method !== "string") {
+      out.push({ jsonrpc: "2.0", id: (m as { id?: unknown })?.id ?? null, error: { code: -32600, message: "Invalid Request" } });
       continue;
     }
-    if (m.id === undefined) continue;
+    if (m.id === undefined) continue; // notifications (including notifications/initialized, notifications/cancelled)
     try {
       out.push({ jsonrpc: "2.0", id: m.id, result: await handle(m, host) });
     } catch (e) {

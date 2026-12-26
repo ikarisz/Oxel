@@ -1,5 +1,16 @@
 import { allTools } from "@oxel/agent-tools";
-import { anthropicClient, answerAsk, isApiError, newRun, openAiCompatClient, runStep, userTurn, type AgentClient, type MessageParam, type RunState } from "@oxel/agent-runner";
+import {
+  anthropicClient,
+  answerAsk,
+  isApiError,
+  newRun,
+  openAiCompatClient,
+  runStep,
+  userTurn,
+  type AgentClient,
+  type MessageParam,
+  type RunState,
+} from "@oxel/agent-runner";
 import type { UiContext } from "@oxel/protocol";
 import { claudeFetch, native, type Provider } from "./native";
 import type { Session } from "./session";
@@ -14,8 +25,8 @@ const PROVIDER_BASE: Record<Exclude<Provider, "anthropic">, string> = {
 };
 
 /**
- * The in-app agent. Runs the same runner as before, now in the app: history is append-only
- * per document (AGENTS.md rule 5), requests go through Rust which holds the API key.
+ * The in-app agent. History is append-only per document (AGENTS.md rule 5); requests go
+ * through Rust which holds the API key and supports AbortSignal cancellation.
  */
 class AgentController {
   private messages: MessageParam[] = [];
@@ -23,10 +34,13 @@ class AgentController {
   private session: Session | null = null;
   private client: AgentClient | null = null;
   private clientProvider: Provider | null = null;
+  private abortCtrl: AbortController | null = null;
 
   /** Fresh conversation for a newly opened document. */
   reset(session: Session | null) {
     if (this.state?.status === "running") this.state.stopRequested = true;
+    this.abortCtrl?.abort();
+    this.abortCtrl = null;
     this.session = session;
     this.messages = [];
     this.state = null;
@@ -44,25 +58,40 @@ class AgentController {
     if (!native) return store.pushChat({ kind: "status", tone: "error", text: "In-app AI runs inside the Oxel desktop app (pnpm app)" });
     if (!store.hasKey) return store.set({ byokOpen: true, status: "Add your BYOK API key to run AI in-app" });
 
-    const refs = session.refs.splice(0);
-    store.pushChat({ kind: "user", text, ...(refs.length ? { refs: refs.length } : {}) });
+    // Only collect newly attached refs that haven't been sent to the model yet.
+    // Never splice session.refs so list_references / pixelize_reference always keep access
+    // and queued/waiting messages never lose newly attached references.
+    const unsentRefs = session.refs.filter((r) => !session.sentRefIds.has(r.id));
+
+    store.pushChat({ kind: "user", text, ...(unsentRefs.length ? { refs: unsentRefs.length } : {}) });
+
     if (this.state?.status === "running") {
-      this.state.queued.push(text);
+      const refNote = unsentRefs.length
+        ? `\n[attached references: ${unsentRefs.map((r) => `${r.id} "${r.name}" ${r.image.width}x${r.image.height}`).join(", ")}]`
+        : "";
+      this.state.queued.push(text + refNote);
       return;
     }
-    if (this.state?.status === "waiting" && answerAsk(this.state, this.messages, text)) return this.loop();
 
-    const ctx = refs.length ? `${text}\n\n[attached references: ${refs.map((r) => `${r.id} "${r.name}" ${r.image.width}x${r.image.height}`).join(", ")}]` : text;
-    session.refs.push(...refs); // keep them available to list_references / pixelize_reference
-    this.messages.push(userTurn(ctx, context, refs.map((r) => ({ png: r.png }))));
+    if (this.state?.status === "waiting" && answerAsk(this.state, this.messages, text)) {
+      return this.loop();
+    }
+
+    const ctx = unsentRefs.length
+      ? `${text}\n\n[attached references: ${unsentRefs.map((r) => `${r.id} "${r.name}" ${r.image.width}x${r.image.height}`).join(", ")}]`
+      : text;
+    for (const r of unsentRefs) session.sentRefIds.add(r.id);
+
+    this.messages.push(userTurn(ctx, context, unsentRefs.map((r) => ({ png: r.png }))));
     this.state = newRun(`run_${Date.now().toString(36)}`, "local", text);
-    useStore.setState((s) => ({ agent: { ...s.agent, startDepth: session.undoDepth } }));
+    useStore.setState((s) => ({ agent: { ...s.agent, startDepth: session.currentSeq } }));
     store.agentEvent({ k: "status", status: "running" });
     return this.loop();
   }
 
   stop() {
     if (this.state) this.state.stopRequested = true;
+    this.abortCtrl?.abort();
   }
 
   private async loop() {
@@ -70,12 +99,25 @@ class AgentController {
     const session = this.session!;
     const { provider, model } = useStore.getState();
     const p: Provider = provider ?? "anthropic";
-    if (!this.client || this.clientProvider !== p) {
-      this.clientProvider = p;
-      this.client = p === "anthropic"
-        ? anthropicClient({ apiKey: "keychain", fetch: claudeFetch })
-        : openAiCompatClient({ apiKey: "keychain", fetch: claudeFetch, baseURL: PROVIDER_BASE[p] });
-    }
+
+    this.abortCtrl?.abort();
+    const ac = new AbortController();
+    this.abortCtrl = ac;
+
+    const boundFetch: typeof fetch = (input, init) => {
+      const mergedSignal = init?.signal
+        ? AbortSignal.any([init.signal, ac.signal])
+        : ac.signal;
+      return claudeFetch(input, { ...init, signal: mergedSignal });
+    };
+
+    // Rebuild client with the current run's AbortController bound to fetch.
+    this.clientProvider = p;
+    this.client =
+      p === "anthropic"
+        ? anthropicClient({ apiKey: "keychain", fetch: boundFetch })
+        : openAiCompatClient({ apiKey: "keychain", fetch: boundFetch, baseURL: PROVIDER_BASE[p] });
+
     const deps = {
       client: this.client,
       host: session.host(true),
@@ -83,10 +125,33 @@ class AgentController {
       emit: (ev: Parameters<ReturnType<typeof useStore.getState>["agentEvent"]>[0]) => useStore.getState().agentEvent(ev),
       messages: this.messages,
       limits: LIMITS,
-      isApiError,
+      isApiError: (e: unknown) => {
+        if (isApiError(e)) return true;
+        if (e instanceof Error && (e.name === "AbortError" || /\b40[0134]\b/.test(e.message))) return true;
+        return false;
+      },
       model,
     };
-    while (state.status === "running" && this.state === state) await runStep(state, deps);
+
+    try {
+      while (state.status === "running" && this.state === state && !ac.signal.aborted) {
+        await runStep(state, deps);
+      }
+      if (ac.signal.aborted && state.status === "running") {
+        state.status = "stopped";
+        useStore.getState().agentEvent({ k: "status", status: "stopped", message: "Stopped" });
+      }
+    } catch (err) {
+      if (ac.signal.aborted) {
+        state.status = "stopped";
+        useStore.getState().agentEvent({ k: "status", status: "stopped", message: "Stopped" });
+      } else {
+        state.status = "error";
+        useStore.getState().agentEvent({ k: "status", status: "error", message: String(err) });
+      }
+    } finally {
+      if (this.abortCtrl === ac) this.abortCtrl = null;
+    }
   }
 }
 
