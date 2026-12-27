@@ -871,7 +871,17 @@ export function App() {
         </div>
       )}
 
-      <div style={{ minHeight: 0, minWidth: 0, position: "relative" }}>
+      <div
+        style={{
+          minHeight: 0,
+          minWidth: 0,
+          height: "100%",
+          position: "relative",
+          display: "grid",
+          gridTemplateColumns: "minmax(0, 1fr)",
+          gridTemplateRows: "minmax(0, 1fr)",
+        }}
+      >
         {renderWorkspaceBody(activeTabKind)}
         {activeTabKind !== "pixel" && status && (
           <div className="toast" style={{ position: "fixed" }}>

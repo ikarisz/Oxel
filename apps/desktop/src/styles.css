@@ -265,7 +265,7 @@ input[type="color"] { width: 28px; height: 28px; border: 1px solid var(--line); 
 .titlebar .actions::-webkit-scrollbar { display: none; }
 
 /* ---------- workstation layout ---------- */
-.workspace { display: grid; grid-template-columns: 44px minmax(0, 1fr) 280px; min-height: 0; }
+.workspace { display: grid; grid-template-columns: 44px minmax(0, 1fr) 280px; min-height: 0; height: 100%; }
 .workspace.with-claude { grid-template-columns: 44px minmax(0, 1fr) 280px 336px; }
 
 .rail {
@@ -540,6 +540,9 @@ input[type="color"] { width: 28px; height: 28px; border: 1px solid var(--line); 
   color: var(--muted);
   font: 11px/24px var(--mono);
   font-variant-numeric: tabular-nums;
+  position: relative;
+  z-index: 2;
+  overflow: hidden;
 }
 .statusbar .coord b { color: var(--text); font-weight: 400; }
 .statusbar .live {
