@@ -105,9 +105,10 @@ export interface BrushStudioModalProps {
   open: boolean;
   onClose(): void;
   sprite?: Sprite | null;
+  embedded?: boolean;
 }
 
-export function BrushStudioModal({ open, onClose }: BrushStudioModalProps) {
+export function BrushStudioModal({ open, onClose, embedded }: BrushStudioModalProps) {
   const {
     brushes,
     activeBrushId,
@@ -131,7 +132,10 @@ export function BrushStudioModal({ open, onClose }: BrushStudioModalProps) {
   const [scratchColor, setScratchColor] = useState(8);
   const [scratchErase, setScratchErase] = useState(false);
   const [scratchRev, setScratchRev] = useState(0);
-  const scratchSpriteRef = useRef<Sprite>(makeScratchSprite());
+  const scratchSpriteRef = useRef<Sprite>(null as unknown as Sprite);
+  if (!scratchSpriteRef.current) {
+    scratchSpriteRef.current = makeScratchSprite();
+  }
   const scratchCanvasRef = useRef<HTMLCanvasElement>(null);
   const scratchDragRef = useRef<Point[] | null>(null);
   const tipPaintModeRef = useRef<0 | 1 | null>(null);
@@ -389,12 +393,12 @@ export function BrushStudioModal({ open, onClose }: BrushStudioModalProps) {
   const gridCellPx = Math.max(6, Math.min(18, Math.floor(208 / Math.max(activeTip.width, activeTip.height))));
 
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={embedded ? "tab-studio-wrap" : "scrim"} onMouseDown={(e) => !embedded && e.target === e.currentTarget && onClose()}>
       <div
-        className="modal"
+        className={`modal${embedded ? " embedded-studio" : ""}`}
         role="dialog"
         aria-label="Custom Brush Studio"
-        style={{ width: "min(960px, calc(100vw - 32px))", maxHeight: "calc(100vh - 48px)", display: "flex", flexDirection: "column" }}
+        style={{ width: embedded ? "min(1160px, 100%)" : "min(960px, calc(100vw - 32px))", maxHeight: embedded ? "100%" : "calc(100vh - 48px)", display: "flex", flexDirection: "column" }}
       >
         <header style={{ gap: 10, flexShrink: 0 }}>
           <Grid3X3 size={16} strokeWidth={1.5} />

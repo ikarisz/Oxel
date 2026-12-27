@@ -1,21 +1,29 @@
 import { composite, decodePxl, LIMITS, newId, parseHex, range, type Sprite } from "@oxel/core";
 import {
+  Archive,
   Box,
   Brush,
+  Cuboid,
   FileImage,
   FolderOpen,
+  Grid,
   ImagePlus,
   Layers,
+  Package,
   Plus,
   Puzzle,
   Settings2,
+  Sun,
+  Volume2,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { imageToCanvas } from "./canvas-view";
+import { useStudio3DStore } from "./features/studio3d/studio3d-store";
 import { importImageDialog, newDocument, openDemo, openDialog, openPath } from "./files";
 import { basename, listRecentWorks, mod, native, removeRecentWork, type RecentWork } from "./native";
 import { fitZoom, useStore } from "./store";
+import { useWorkspaceTabs } from "./workspace-tabs";
 
 export const DEFAULT_PALETTE = [
   "#14101e", "#3b2f4a", "#6b5a7a", "#a49ab0", "#f2eee6",
@@ -167,30 +175,28 @@ export function Welcome() {
     void createSprite(w, h, mode);
   };
 
-  const launch3dStudio = () => {
-    set({ convert3dOpen: true });
-  };
-
-  const launchBrushStudio = () => {
-    set({ brushStudioOpen: true });
-  };
-
-  const launchPlugins = () => {
-    set({ pluginsOpen: true });
-  };
+  const { openTab } = useWorkspaceTabs();
+  const launch3dStudio = () => openTab("studio3d");
+  const launchConvert3d = () => openTab("convert3d");
+  const launchBrushStudio = () => openTab("brushes");
+  const launchPlugins = () => openTab("plugins");
 
   return (
     <main className="hub">
       <div className="hub-inner">
         <header className="hub-top">
           <div>
-            <h1>Oxel Workstation</h1>
-            <p>Pixel-art sprites, frame animation, custom brushes, and 3D-to-2D baking</p>
+            <h1>Oxel All-in-One Game Studio</h1>
+            <p>2D Pixel &amp; Painting, 3D Sculpt/Rig/Shaders, Pro Audio DAW, Tilesets, Raw Vault &amp; Engine Sync</p>
           </div>
           <div className="hub-actions">
             <button className="btn primary" onClick={() => void createSprite(48, 48, mode)}>
               <Plus size={15} strokeWidth={1.5} />
-              New 48×48 sprite
+              New 2D Sprite
+            </button>
+            <button className="btn accent" onClick={launch3dStudio}>
+              <Cuboid size={15} strokeWidth={1.5} />
+              Open 3D Studio
             </button>
             <button className="btn" onClick={() => void openDialog()} disabled={!native} title={`Open .pxl (${mod}O)`}>
               <FolderOpen size={15} strokeWidth={1.5} />
@@ -198,11 +204,7 @@ export function Welcome() {
             </button>
             <button className="btn" onClick={() => void importImageDialog(true)}>
               <ImagePlus size={15} strokeWidth={1.5} />
-              Import image
-            </button>
-            <button className="btn" onClick={launch3dStudio}>
-              <Box size={15} strokeWidth={1.5} />
-              3D-to-2D Studio
+              Import Image
             </button>
           </div>
         </header>
@@ -342,6 +344,85 @@ export function Welcome() {
                 </div>
               )}
             </section>
+
+            {/* All Game Asset Studios (1-Click Launch into Browser Tabs) */}
+            <section aria-label="All Asset Studios">
+              <div className="section-head">
+                <h2 className="section-title">All Game Asset Studios</h2>
+                <span className="section-meta">Open as workspace tabs or pop out to separate windows</span>
+              </div>
+              <div className="hub-studios-grid">
+                <button
+                  className="studio-card"
+                  onClick={() => {
+                    useStudio3DStore.getState().loadStarter("humanoid-hero");
+                    openTab("studio3d");
+                  }}
+                >
+                  <span className="sc-icon"><Cuboid size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">3D Sculpt, Rig &amp; Shaders</span>
+                    <span className="sc-sub">Primitives, sculpting, semantic markers, auto-rig, PBR/Toon &amp; .GLB</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={launchConvert3d}>
+                  <span className="sc-icon"><Box size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">3D-to-2D Pixel Baker</span>
+                    <span className="sc-sub">Rasterize .glb / .obj models &amp; animations into sprite sheets</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={() => openTab("audio")}>
+                  <span className="sc-icon"><Volume2 size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Pro Audio &amp; SFX DAW</span>
+                    <span className="sc-sub">Multi-track synth + sample mixer, ADSR/SVF/FX &amp; stereo .WAV</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={() => openTab("vault")}>
+                  <span className="sc-icon"><Archive size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Raw Asset Vault</span>
+                    <span className="sc-sub">Drop any file (.glb, .wav, .png, .pxl, .tmj) for auto-classification &amp; AI</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={() => openTab("atlas")}>
+                  <span className="sc-icon"><Package size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Atlas Packer &amp; Engine Sync</span>
+                    <span className="sc-sub">MaxRects packing for Phaser/Godot/Unity + auto-export on save</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={() => openTab("tileset")}>
+                  <span className="sc-icon"><Grid size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Tileset &amp; 9-Slice Builder</span>
+                    <span className="sc-sub">47-tile autotile, collision masks, Tiled/Godot/LDtk &amp; UI 9-slice</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={() => openTab("lighting")}>
+                  <span className="sc-icon"><Sun size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Lighting &amp; Parallax Sandbox</span>
+                    <span className="sc-sub">Test dynamic normal-map lights &amp; scrolling game backgrounds</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={launchBrushStudio}>
+                  <span className="sc-icon"><Brush size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Brush Studio (.oxcel)</span>
+                    <span className="sc-sub">Custom pixel tips, dither, shade &amp; outline-aware brushes</span>
+                  </span>
+                </button>
+                <button className="studio-card" onClick={launchPlugins}>
+                  <span className="sc-icon"><Puzzle size={16} strokeWidth={1.5} /></span>
+                  <span>
+                    <span className="sc-title">Plugins &amp; Filters</span>
+                    <span className="sc-sub">Rim-light, harmonizer, selout, cast shadows &amp; Plugin Studio</span>
+                  </span>
+                </button>
+              </div>
+            </section>
           </div>
 
           {/* Right Bench Column */}
@@ -351,12 +432,20 @@ export function Welcome() {
             <div className="bench-card">
               <div className="bench-list">
                 <button onClick={launch3dStudio}>
-                  <Box size={16} strokeWidth={1.5} />
+                  <Cuboid size={16} strokeWidth={1.5} />
                   <span>
-                    <span className="btitle">3D-to-2D Studio</span>
-                    <span className="bsub">Bake .glb / .obj models &amp; animations to sprites</span>
+                    <span className="btitle">3D Studio (Model, Rig, Shader)</span>
+                    <span className="bsub">Sculpt, pin semantic markers, auto-rig &amp; export .GLB</span>
                   </span>
                   <span className="kbd">3D</span>
+                </button>
+                <button onClick={launchConvert3d}>
+                  <Box size={16} strokeWidth={1.5} />
+                  <span>
+                    <span className="btitle">3D-to-2D Baker</span>
+                    <span className="bsub">Bake .glb / .obj models &amp; animations to sprites</span>
+                  </span>
+                  <span className="kbd">2D</span>
                 </button>
                 <button onClick={launchBrushStudio}>
                   <Brush size={16} strokeWidth={1.5} />

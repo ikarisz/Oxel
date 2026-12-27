@@ -118,6 +118,8 @@ export function Convert3DPanel({ onClose, onApplyCommands }: Convert3DPanelProps
   const [turntableSteps, setTurntableSteps] = useState<4 | 8 | 12 | 16>(8);
   const [layerName, setLayerName] = useState("3D Knight");
   const [resizeCanvas, setResizeCanvas] = useState(true);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const [replacePalette, setReplacePalette] = useState(true);
   const [dropActive, setDropActive] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -258,11 +260,21 @@ export function Convert3DPanel({ onClose, onApplyCommands }: Convert3DPanelProps
     setDragging(false);
   };
 
-  const onViewportWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 0.91;
-    setCamera((c) => ({ ...c, zoom: clamp(c.zoom * factor, 0.35, 4) }));
-  };
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.1 : 0.91;
+      setCamera((c) => ({ ...c, zoom: clamp(c.zoom * factor, 0.35, 4) }));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      splitDragCleanupRef.current?.();
+      splitDragCleanupRef.current = null;
+    };
+  }, []);
 
   // Interactive 2D light dial
   const updateLightFromDial = (clientX: number, clientY: number, el: HTMLDivElement) => {
@@ -421,12 +433,12 @@ export function Convert3DPanel({ onClose, onApplyCommands }: Convert3DPanelProps
         {/* Left/Center Viewport Stage */}
         <div className="c3d-stage">
           <div
+            ref={viewportRef}
             className={`c3d-viewport${dragging ? " dragging" : ""}${dropActive ? " drop-active" : ""}`}
             onPointerDown={onViewportPointerDown}
             onPointerMove={onViewportPointerMove}
             onPointerUp={onViewportPointerUp}
             onPointerCancel={onViewportPointerUp}
-            onWheel={onViewportWheel}
             onContextMenu={(e) => e.preventDefault()}
             onDragOver={(e) => {
               e.preventDefault();
@@ -499,12 +511,17 @@ export function Convert3DPanel({ onClose, onApplyCommands }: Convert3DPanelProps
                       const move = (ev: PointerEvent) => {
                         setSplitRatio(clamp((ev.clientX - rect.left) / rect.width, 0.05, 0.95));
                       };
-                      const up = () => {
+                      const cleanup = () => {
                         window.removeEventListener("pointermove", move);
-                        window.removeEventListener("pointerup", up);
+                        window.removeEventListener("pointerup", cleanup);
+                        window.removeEventListener("pointercancel", cleanup);
+                        if (splitDragCleanupRef.current === cleanup) splitDragCleanupRef.current = null;
                       };
+                      splitDragCleanupRef.current?.();
+                      splitDragCleanupRef.current = cleanup;
                       window.addEventListener("pointermove", move);
-                      window.addEventListener("pointerup", up);
+                      window.addEventListener("pointerup", cleanup);
+                      window.addEventListener("pointercancel", cleanup);
                     }}
                   >
                     ||

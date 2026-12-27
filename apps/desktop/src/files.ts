@@ -297,7 +297,7 @@ export async function importImageDialog(asNewDoc = false): Promise<void> {
 }
 
 /** Save to the current path, or ask for one. Returns the path, or null when cancelled. */
-export async function save(saveAs = false, path?: string): Promise<string | null> {
+export async function save(saveAs = false, path?: string, throwOnError = false): Promise<string | null> {
   const s = useStore.getState().session;
   if (!s) return null;
   try {
@@ -315,9 +315,17 @@ export async function save(saveAs = false, path?: string): Promise<string | null
     s.markSaved(final);
     await rememberDoc(final, s.doc.sprite);
     useStore.getState().set({ status: `Saved ${basename(final)}` });
+    // Trigger Game Engine Live Auto-Sync if configured
+    void import("./features/pipeline/pipeline-store").then(({ usePipelineStore }) => {
+      const ps = usePipelineStore.getState();
+      if (ps.sync.enabled && ps.sync.targetDir.trim()) {
+        void ps.runSyncNow();
+      }
+    });
     return final;
   } catch (err) {
     useStore.getState().set({ status: `Save failed: ${String(err)}` });
+    if (throwOnError) throw err;
     return null;
   }
 }
@@ -466,7 +474,12 @@ export function exportFiles(
 }
 
 /** Export to `path` (no dialog) or ask where. Returns written paths. Never mutates `store.previewTag`. */
-export async function exportAs(kind: ExportKind, path?: string, opts: ExportOptions = {}): Promise<string[]> {
+export async function exportAs(
+  kind: ExportKind,
+  path?: string,
+  opts: ExportOptions = {},
+  throwOnError = false,
+): Promise<string[]> {
   const { session, previewTag, frame } = useStore.getState();
   const s = session?.doc.sprite;
   if (!session || !s) return [];
@@ -495,6 +508,7 @@ export async function exportAs(kind: ExportKind, path?: string, opts: ExportOpti
     return written;
   } catch (err) {
     useStore.getState().set({ status: `Export failed: ${String(err)}` });
+    if (throwOnError) throw err;
     return [];
   }
 }

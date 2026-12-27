@@ -1,23 +1,30 @@
 import { LIMITS, type Command, type Sprite } from "@oxel/core";
 import {
+  Archive,
   Box,
   Brush,
+  Cuboid,
   Download,
+  ExternalLink,
+  Grid,
+  Home,
   Maximize2,
+  Package,
   PanelRight,
+  Plus,
   Puzzle,
   Save,
   Settings2,
+  Sun,
+  Volume2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import pkg from "../package.json";
-import { ByokModal } from "./byok";
 import { CanvasView, nudgeActiveBrushSize, transformSelection } from "./canvas-view";
-import { ClaudePanel } from "./claude-panel";
-import { BrushStudioModal, useBrushStore } from "./features/brushes";
-import { Convert3DModal } from "./features/convert3d";
-import { PluginManagerModal, usePluginStore } from "./features/plugins";
+import { useBrushStore } from "./features/brushes/brush-store";
+import { usePluginStore } from "./features/plugins/runtime";
+import { useVaultStore } from "./features/vault/vault-store";
 import {
   closeDocument,
   confirmDiscardIfDirty,
@@ -33,9 +40,40 @@ import {
 import { isMac, mod, native, onWindowClose, setWindowTitle } from "./native";
 import { LayersPanel, PalettePanel, Timeline, ToolOptions, ToolRail, TOOLS } from "./panels";
 import { Preview } from "./preview";
-import { Settings } from "./settings";
 import { stepZoom, useStore } from "./store";
 import { createSprite, Welcome } from "./welcome";
+import { getPopoutKind, useWorkspaceTabs, WORKSPACE_TAB_META, type WorkspaceTabKind } from "./workspace-tabs";
+
+const ByokModal = lazy(() => import("./byok").then((m) => ({ default: m.ByokModal })));
+const ClaudePanel = lazy(() => import("./claude-panel").then((m) => ({ default: m.ClaudePanel })));
+const Settings = lazy(() => import("./settings").then((m) => ({ default: m.Settings })));
+const Studio3DWorkspace = lazy(() =>
+  import("./features/studio3d/Studio3DWorkspace").then((m) => ({ default: m.Studio3DWorkspace })),
+);
+const Convert3DPanel = lazy(() =>
+  import("./features/convert3d/Convert3DModal").then((m) => ({ default: m.Convert3DPanel })),
+);
+const BrushStudioModal = lazy(() =>
+  import("./features/brushes/BrushStudioModal").then((m) => ({ default: m.BrushStudioModal })),
+);
+const PluginManagerModal = lazy(() =>
+  import("./features/plugins/PluginManagerModal").then((m) => ({ default: m.PluginManagerModal })),
+);
+const TilesetModal = lazy(() =>
+  import("./features/tileset/TilesetModal").then((m) => ({ default: m.TilesetModal })),
+);
+const SfxModal = lazy(() =>
+  import("./features/audio/SfxModal").then((m) => ({ default: m.SfxModal })),
+);
+const LightingSandboxModal = lazy(() =>
+  import("./features/lighting/LightingSandboxModal").then((m) => ({ default: m.LightingSandboxModal })),
+);
+const VaultModal = lazy(() =>
+  import("./features/vault/VaultModal").then((m) => ({ default: m.VaultModal })),
+);
+const AtlasPipelineModal = lazy(() =>
+  import("./features/pipeline/AtlasPipelineModal").then((m) => ({ default: m.AtlasPipelineModal })),
+);
 
 const I = { size: 15, strokeWidth: 1.5 };
 
@@ -290,6 +328,11 @@ export function App() {
     convert3dOpen,
     pluginsOpen,
     brushStudioOpen,
+    tilesetOpen,
+    sfxOpen,
+    lightingOpen,
+    vaultOpen,
+    pipelineOpen,
     resizeOpen,
     exportModalOpen,
     hover,
@@ -301,6 +344,13 @@ export function App() {
   } = st;
   const sprite = session?.doc.sprite ?? null;
   void rev;
+
+  // Load user-saved brushes, plugins, and Raw Asset Vault index from disk on startup.
+  useEffect(() => {
+    void useBrushStore.getState().loadFromNativeDisk();
+    void usePluginStore.getState().loadFromNativeDisk();
+    void useVaultStore.getState().loadFromDisk();
+  }, []);
 
   // Confirm before OS window close if unsaved changes exist.
   useEffect(() => {
@@ -316,13 +366,31 @@ export function App() {
       const el = e.target instanceof Element ? e.target : null;
 
       if (e.key === "Escape") {
-        if (s.settingsOpen || s.byokOpen || s.convert3dOpen || s.pluginsOpen || s.brushStudioOpen || s.resizeOpen || s.exportModalOpen) {
+        if (
+          s.settingsOpen ||
+          s.byokOpen ||
+          s.convert3dOpen ||
+          s.pluginsOpen ||
+          s.brushStudioOpen ||
+          s.tilesetOpen ||
+          s.sfxOpen ||
+          s.lightingOpen ||
+          s.vaultOpen ||
+          s.pipelineOpen ||
+          s.resizeOpen ||
+          s.exportModalOpen
+        ) {
           return s.set({
             settingsOpen: false,
             byokOpen: false,
             convert3dOpen: false,
             pluginsOpen: false,
             brushStudioOpen: false,
+            tilesetOpen: false,
+            sfxOpen: false,
+            lightingOpen: false,
+            vaultOpen: false,
+            pipelineOpen: false,
             resizeOpen: false,
             exportModalOpen: false,
           });
@@ -404,32 +472,69 @@ export function App() {
     const over = (e: DragEvent) => e.preventDefault();
     const drop = (e: DragEvent) => {
       e.preventDefault();
-      const f = e.dataTransfer?.files[0];
-      if (!f) return;
+      const files = e.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      // Multi-file drop or Shift-drop always ingests directly into Raw Asset Vault!
+      if (files.length > 1 || e.shiftKey) {
+        void (async () => {
+          const vs = useVaultStore.getState();
+          const added: string[] = [];
+          for (const file of Array.from(files)) {
+            const m = await vs.ingestFile(file);
+            added.push(`${m.name} [${m.category}]`);
+          }
+          useStore.getState().set({ status: `Vaulted ${added.length} raw file(s): ${added.slice(0, 3).join(", ")}` });
+        })();
+        return;
+      }
+      const f = files[0]!;
       if (/\.pxl$/i.test(f.name)) {
         void f.arrayBuffer().then((b) => openDroppedPxl(f.name, new Uint8Array(b)));
       } else if (/\.oxcel$/i.test(f.name)) {
         void f.text().then((raw) => {
           try {
-            const bRes = useBrushStore.getState().importOxcel(raw);
-            if (bRes.imported.length > 0) {
-              useStore.getState().set({ status: `Imported ${bRes.imported.length} brush${bRes.imported.length === 1 ? "" : "es"} from ${f.name}` });
-              return;
+            const parts: string[] = [];
+            try {
+              const bRes = useBrushStore.getState().importOxcel(raw);
+              if (bRes.imported.length > 0) {
+                parts.push(`${bRes.imported.length} brush${bRes.imported.length === 1 ? "" : "es"}`);
+              }
+            } catch {
+              /* package may contain only plugins/palette */
             }
-          } catch {
-            /* try plugin install next */
-          }
-          try {
-            const pRes = usePluginStore.getState().installOxcel(raw);
-            useStore.getState().set({
-              status: `Installed ${pRes.installedPlugins.length} plugin(s) from ${f.name}`,
-            });
+            const parsed = JSON.parse(raw) as { plugins?: unknown[]; palette?: { colors?: string[] } };
+            if (Array.isArray(parsed.plugins) && parsed.plugins.length > 0) {
+              const ok = window.confirm(
+                `Install ${parsed.plugins.length} plugin(s) from "${f.name}"?\n\nOnly install .oxcel plugin code from sources you trust.`,
+              );
+              if (ok) {
+                const pRes = usePluginStore.getState().installOxcel(raw);
+                if (pRes.installedPlugins.length > 0) {
+                  parts.push(`${pRes.installedPlugins.length} plugin(s)`);
+                }
+              } else {
+                parts.push("plugin install cancelled");
+              }
+            }
+            if (parts.length > 0) {
+              useStore.getState().set({ status: `Imported ${parts.join(", ")} from ${f.name}` });
+            } else {
+              useStore.getState().set({ status: `No brushes or plugins imported from ${f.name}` });
+            }
           } catch (err) {
             useStore.getState().set({ status: `Could not import ${f.name}: ${String(err)}` });
           }
         });
       } else if (f.type.startsWith("image/")) {
         void importImageFile(f, !useStore.getState().session);
+      } else {
+        // Any other raw asset (.wav, .ogg, .mp3, .glb, .obj, .tmj, .ttf, shaders, etc.) -> auto-classify into Raw Vault!
+        void useVaultStore
+          .getState()
+          .ingestFile(f)
+          .then((m) => {
+            useStore.getState().set({ status: `Vaulted "${m.name}" -> [${m.category}] ${m.summary}` });
+          });
       }
     };
     addEventListener("dragover", over);
@@ -460,21 +565,166 @@ export function App() {
     }
   })() : "";
 
+  const popoutKind = getPopoutKind();
+  const { tabs, activeTabId, openTab, activateTab, closeTab, popoutTab } = useWorkspaceTabs();
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
+
+  const activeTabKind: WorkspaceTabKind =
+    popoutKind ?? tabs.find((t) => t.id === activeTabId)?.kind ?? "home";
+
+  const tabIcon = (kind: WorkspaceTabKind) => {
+    switch (kind) {
+      case "home": return <Home size={13} strokeWidth={1.5} />;
+      case "pixel": return <Brush size={13} strokeWidth={1.5} />;
+      case "studio3d": return <Cuboid size={13} strokeWidth={1.5} />;
+      case "convert3d": return <Box size={13} strokeWidth={1.5} />;
+      case "audio": return <Volume2 size={13} strokeWidth={1.5} />;
+      case "vault": return <Archive size={13} strokeWidth={1.5} />;
+      case "atlas": return <Package size={13} strokeWidth={1.5} />;
+      case "tileset": return <Grid size={13} strokeWidth={1.5} />;
+      case "lighting": return <Sun size={13} strokeWidth={1.5} />;
+      case "brushes": return <Brush size={13} strokeWidth={1.5} />;
+      case "plugins": return <Puzzle size={13} strokeWidth={1.5} />;
+    }
+  };
+
+  const renderWorkspaceBody = (kind: WorkspaceTabKind) => {
+    const closeThisTab = () => {
+      if (popoutKind) window.close();
+      else closeTab(`tab_${kind}`);
+    };
+    switch (kind) {
+      case "home":
+        return <Welcome />;
+      case "pixel":
+        if (!session) {
+          return (
+            <div style={{ display: "grid", placeItems: "center", height: "100%" }}>
+              <div style={{ textAlign: "center" }}>
+                <p className="muted">No 2D sprite open in this tab.</p>
+                <div className="row" style={{ justifyContent: "center", gap: 8 }}>
+                  <button className="btn sm primary" onClick={() => void createSprite(48, 48, "indexed")}>New 48×48 Sprite</button>
+                  <button className="btn sm" onClick={() => openTab("home")}>Back to Home Hub</button>
+                </div>
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className={`workspace${claudeOpen ? " with-claude" : ""}`}>
+            {sprite ? <ToolRail sprite={sprite} /> : <nav className="rail" />}
+            <div className="stage">
+              {sprite ? <ToolOptions sprite={sprite} /> : <div className="toolopts" />}
+              <div
+                style={{
+                  position: "relative",
+                  minHeight: 0,
+                  minWidth: 0,
+                  display: "grid",
+                  gridTemplateColumns: "minmax(0, 1fr)",
+                  gridTemplateRows: "minmax(0, 1fr)",
+                }}
+              >
+                {sprite ? <CanvasView /> : <NewSpriteInline />}
+                {status && <div className="toast">{status}</div>}
+              </div>
+              {sprite && <Timeline sprite={sprite} />}
+            </div>
+            <div className="inspector">
+              {sprite && <Preview sprite={sprite} />}
+              {sprite && <LayersPanel sprite={sprite} />}
+              {sprite && <PalettePanel sprite={sprite} />}
+            </div>
+            {claudeOpen && (
+              <Suspense fallback={null}>
+                <ClaudePanel />
+              </Suspense>
+            )}
+          </div>
+        );
+      case "studio3d":
+        return (
+          <Suspense fallback={null}>
+            <Studio3DWorkspace />
+          </Suspense>
+        );
+      case "convert3d":
+        return (
+          <div className="tab-studio-wrap">
+            <div className="c3d-modal" style={{ width: "min(1160px, 100%)", height: "min(760px, 100%)" }}>
+              <Suspense fallback={null}>
+                <Convert3DPanel onClose={closeThisTab} />
+              </Suspense>
+            </div>
+          </div>
+        );
+      case "audio":
+        return (
+          <Suspense fallback={null}>
+            <SfxModal open embedded onClose={closeThisTab} />
+          </Suspense>
+        );
+      case "vault":
+        return (
+          <Suspense fallback={null}>
+            <VaultModal open embedded onClose={closeThisTab} />
+          </Suspense>
+        );
+      case "atlas":
+        return (
+          <Suspense fallback={null}>
+            <AtlasPipelineModal open embedded onClose={closeThisTab} sprite={sprite} />
+          </Suspense>
+        );
+      case "tileset":
+        return (
+          <Suspense fallback={null}>
+            <TilesetModal open embedded onClose={closeThisTab} sprite={sprite} />
+          </Suspense>
+        );
+      case "lighting":
+        return (
+          <Suspense fallback={null}>
+            <LightingSandboxModal open embedded onClose={closeThisTab} sprite={sprite} />
+          </Suspense>
+        );
+      case "brushes":
+        return (
+          <Suspense fallback={null}>
+            <BrushStudioModal open embedded onClose={closeThisTab} sprite={sprite} />
+          </Suspense>
+        );
+      case "plugins":
+        return (
+          <Suspense fallback={null}>
+            <PluginManagerModal
+              open
+              embedded
+              onClose={closeThisTab}
+              sprite={sprite}
+              activeLayerId={st.layerId}
+              activeFrameId={sprite?.frames[st.frame]?.id ?? null}
+              activeColor={st.color}
+              onApplyCommands={applyExternalCommands}
+            />
+          </Suspense>
+        );
+    }
+  };
+
   return (
-    <div className="shell">
+    <div className={`shell${popoutKind ? " popout" : ""}`}>
       <header className={`titlebar${isMac && native ? " mac" : ""}`} data-tauri-drag-region>
         <button
           className="brand"
-          title={session ? "Return to Workstation Hub" : "Oxel"}
-          onClick={() => {
-            if (session) void closeDocument();
-          }}
+          title="Home Hub"
+          onClick={() => openTab("home")}
         >
           <Mark />
           <span>Oxel</span>
         </button>
 
-        {session && (
+        {session && activeTabKind === "pixel" && (
           <span className="crumb" data-tauri-drag-region>
             <span className="muted">/</span>
             <span className="doc-name">{session.name}</span>
@@ -485,32 +735,20 @@ export function App() {
         <span className="grow" data-tauri-drag-region />
 
         <span className="actions">
-          <button
-            className={`btn sm ghost${convert3dOpen ? " on" : ""}`}
-            title="3D-to-2D Pixel Art & Animation Studio"
-            onClick={() => set({ convert3dOpen: true })}
-          >
-            <Box size={14} strokeWidth={1.5} />
-            3D-to-2D
+          <button className="btn sm ghost" onClick={() => openTab("studio3d")} title="Open 3D Sculpt, Rig & Shader Studio">
+            <Cuboid size={14} strokeWidth={1.5} /> 3D Studio
           </button>
-          <button
-            className={`btn sm ghost${brushStudioOpen ? " on" : ""}`}
-            title="Custom Brush Studio (.oxcel)"
-            onClick={() => set({ brushStudioOpen: true })}
-          >
-            <Brush size={14} strokeWidth={1.5} />
-            Brushes
+          <button className="btn sm ghost" onClick={() => openTab("audio")} title="Open Pro Audio & SFX DAW">
+            <Volume2 size={14} strokeWidth={1.5} /> Audio
           </button>
-          <button
-            className={`btn sm ghost${pluginsOpen ? " on" : ""}`}
-            title="Plugins & Filters"
-            onClick={() => set({ pluginsOpen: true })}
-          >
-            <Puzzle size={14} strokeWidth={1.5} />
-            Plugins
+          <button className="btn sm ghost" onClick={() => openTab("vault")} title="Open Raw Asset Vault">
+            <Archive size={14} strokeWidth={1.5} /> Vault
+          </button>
+          <button className="btn sm ghost" onClick={() => openTab("atlas")} title="Open Atlas Packer & Engine Sync">
+            <Package size={14} strokeWidth={1.5} /> Atlas
           </button>
 
-          {session && (
+          {session && activeTabKind === "pixel" && (
             <>
               <span className="vsep" />
               {sprite && (
@@ -540,7 +778,7 @@ export function App() {
           <button className="icon-btn" title={`Settings  ${mod},`} onClick={() => set({ settingsOpen: true })}>
             <Settings2 size={15} strokeWidth={1.5} />
           </button>
-          {session && (
+          {session && activeTabKind === "pixel" && (
             <button
               className={`icon-btn${claudeOpen ? " accent-on" : ""}`}
               title={`Toggle AI Assistant  ${mod}J`}
@@ -552,41 +790,95 @@ export function App() {
         </span>
       </header>
 
-      {!session ? (
-        <Welcome />
-      ) : (
-        <div className={`workspace${claudeOpen ? " with-claude" : ""}`}>
-          {sprite ? <ToolRail sprite={sprite} /> : <nav className="rail" />}
-          <div className="stage">
-            {sprite ? <ToolOptions sprite={sprite} /> : <div className="toolopts" />}
-            <div
-              style={{
-                position: "relative",
-                minHeight: 0,
-                minWidth: 0,
-                display: "grid",
-                gridTemplateColumns: "minmax(0, 1fr)",
-                gridTemplateRows: "minmax(0, 1fr)",
-              }}
-            >
-              {sprite ? <CanvasView /> : <NewSpriteInline />}
-              {status && <div className="toast">{status}</div>}
-            </div>
-            {sprite && <Timeline sprite={sprite} />}
-          </div>
-          <div className="inspector">
-            {sprite && <Preview sprite={sprite} />}
-            {sprite && <LayersPanel sprite={sprite} />}
-            {sprite && <PalettePanel sprite={sprite} />}
-          </div>
-          {claudeOpen && <ClaudePanel />}
+      {!popoutKind && (
+        <nav className="tabbar" aria-label="Workspace Tabs">
+          {tabs.map((tab) => {
+            const active = tab.id === activeTabId;
+            return (
+              <div
+                key={tab.id}
+                role="tab"
+                aria-selected={active}
+                className={`tab-chip${active ? " on" : ""}`}
+                onClick={() => activateTab(tab.id)}
+              >
+                {tabIcon(tab.kind)}
+                <span>{tab.title}</span>
+                {tab.kind !== "home" && (
+                  <button
+                    className="tab-act"
+                    title="Pop out into separate window"
+                    aria-label={`Pop out ${tab.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      popoutTab(tab.kind);
+                    }}
+                  >
+                    <ExternalLink size={11} />
+                  </button>
+                )}
+                {tab.closable && (
+                  <button
+                    className="tab-act"
+                    title="Close tab"
+                    aria-label={`Close ${tab.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      closeTab(tab.id);
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <button
+            className="icon-btn"
+            style={{ width: 24, height: 24, flexShrink: 0 }}
+            title="Open New Studio Tab"
+            aria-label="New Workspace Tab"
+            onClick={() => setTabMenuOpen((v) => !v)}
+          >
+            <Plus size={14} />
+          </button>
+        </nav>
+      )}
+
+      {!popoutKind && tabMenuOpen && (
+        <div
+          className="menu"
+          style={{ position: "fixed", left: 16, right: "auto", top: 74, zIndex: 40 }}
+          onMouseLeave={() => setTabMenuOpen(false)}
+        >
+          {(Object.keys(WORKSPACE_TAB_META) as WorkspaceTabKind[])
+            .filter((k) => k !== "home")
+            .map((k) => (
+              <button
+                key={k}
+                onClick={() => {
+                  openTab(k);
+                  setTabMenuOpen(false);
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  {tabIcon(k)}
+                  {WORKSPACE_TAB_META[k].title}
+                </span>
+                <span className="mono">{WORKSPACE_TAB_META[k].short}</span>
+              </button>
+            ))}
         </div>
       )}
-      {!session && status && (
-        <div className="toast" style={{ position: "fixed" }}>
-          {status}
-        </div>
-      )}
+
+      <div style={{ minHeight: 0, minWidth: 0, position: "relative" }}>
+        {renderWorkspaceBody(activeTabKind)}
+        {activeTabKind !== "pixel" && status && (
+          <div className="toast" style={{ position: "fixed" }}>
+            {status}
+          </div>
+        )}
+      </div>
 
       <footer className="statusbar">
         {sprite ? (
@@ -623,28 +915,12 @@ export function App() {
         </button>
       </footer>
 
-      {settingsOpen && <Settings />}
-      {byokOpen && <ByokModal />}
-      {resizeOpen && sprite && <ResizeCanvasModal sprite={sprite} onClose={() => set({ resizeOpen: false })} />}
-      {exportModalOpen && sprite && <ExportModal sprite={sprite} onClose={() => set({ exportModalOpen: false })} />}
-      <Convert3DModal
-        open={convert3dOpen}
-        onClose={() => set({ convert3dOpen: false })}
-      />
-      <BrushStudioModal
-        open={brushStudioOpen}
-        onClose={() => set({ brushStudioOpen: false })}
-        sprite={sprite}
-      />
-      <PluginManagerModal
-        open={pluginsOpen}
-        onClose={() => set({ pluginsOpen: false })}
-        sprite={sprite}
-        activeLayerId={st.layerId}
-        activeFrameId={sprite?.frames[st.frame]?.id ?? null}
-        activeColor={st.color}
-        onApplyCommands={applyExternalCommands}
-      />
+      <Suspense fallback={null}>
+        {settingsOpen && <Settings />}
+        {byokOpen && <ByokModal />}
+        {resizeOpen && sprite && <ResizeCanvasModal sprite={sprite} onClose={() => set({ resizeOpen: false })} />}
+        {exportModalOpen && sprite && <ExportModal sprite={sprite} onClose={() => set({ exportModalOpen: false })} />}
+      </Suspense>
     </div>
   );
 }

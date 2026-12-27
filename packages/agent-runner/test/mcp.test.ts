@@ -56,6 +56,6 @@ describe("desktop MCP", () => {
     const t = g.result.content[0]!.text;
     expect(t).toContain("## Playbooks");
     expect(t).toContain("split_layer");
-    expect(t).toContain("## Quality checklist");
+    expect(t).toContain("## Quality Checklist");
   });
 });

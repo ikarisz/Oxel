@@ -109,7 +109,7 @@ export function generateTipMask(brush: BrushDefinition): TipMask {
   }
 
   const s = Math.max(1, Math.min(32, Math.round(brush.size)));
-  if (brush.tipKind === "pixel-perfect" || s === 1) {
+  if (s === 1) {
     return { width: 1, height: 1, mask: new Uint8Array([1]) };
   }
 
@@ -119,7 +119,7 @@ export function generateTipMask(brush: BrushDefinition): TipMask {
     return { width: s, height: s, mask };
   }
 
-  if (brush.tipKind === "round") {
+  if (brush.tipKind === "round" || brush.tipKind === "pixel-perfect") {
     const cx = (s - 1) / 2;
     const cy = (s - 1) / 2;
     // Pixel-art friendly radius bias so 2x2 is full, 3x3 is plus/round, 4x4/5x5 have clipped corners
@@ -178,7 +178,7 @@ export function sampleStrokePath(points: Point[], brush: BrushDefinition): Point
       continue;
     }
     const prev = points[i - 1]!;
-    const seg = line(prev[0], prev[1], curr[0], curr[1]);
+    const seg = line(Math.round(prev[0]), Math.round(prev[1]), Math.round(curr[0]), Math.round(curr[1]));
     for (let j = 1; j < seg.length; j++) raw.push(seg[j]!);
   }
 
@@ -269,7 +269,7 @@ export function computeBrushStroke(
   const ox = Math.floor((tip.width - 1) / 2);
   const oy = Math.floor((tip.height - 1) / 2);
 
-  const seed = opts.seed ?? ((path[0]![0] * 73856093) ^ (path[0]![1] * 19349663) ^ (path.length * 83492791));
+  const seed = opts.seed ?? ((Math.round(path[0]![0]) * 73856093) ^ (Math.round(path[0]![1]) * 19349663));
   const rng = makeRng(seed);
 
   const rIdx = rampIndex(sprite.palette.ramps);

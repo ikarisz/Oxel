@@ -625,7 +625,7 @@ export function CanvasView() {
 
   const activeBrushEffective = () => ({
     ...activeBrush,
-    pixelPerfect: activeBrush.tipKind === "pixel-perfect" ? pixelPerfect : activeBrush.pixelPerfect,
+    pixelPerfect: activeBrush.pixelPerfect || (activeBrush.tipKind === "pixel-perfect" && pixelPerfect),
   });
 
   const shapePts = (t: ToolName, a: Point, b: Point): Point[] => {

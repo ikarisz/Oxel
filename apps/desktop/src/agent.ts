@@ -50,13 +50,19 @@ class AgentController {
     return this.state?.status === "running";
   }
 
-  async prompt(text: string, context: UiContext) {
+  async prompt(text: string, context: UiContext): Promise<boolean> {
     const store = useStore.getState();
     const session = store.session;
-    if (!session) return;
+    if (!session) return false;
     if (session !== this.session) this.reset(session);
-    if (!native) return store.pushChat({ kind: "status", tone: "error", text: "In-app AI runs inside the Oxel desktop app (pnpm app)" });
-    if (!store.hasKey) return store.set({ byokOpen: true, status: "Add your BYOK API key to run AI in-app" });
+    if (!native) {
+      store.pushChat({ kind: "status", tone: "error", text: "In-app AI runs inside the Oxel desktop app (pnpm app)" });
+      return false;
+    }
+    if (!store.hasKey) {
+      store.set({ byokOpen: true, status: "Add your BYOK API key to run AI in-app" });
+      return false;
+    }
 
     // Only collect newly attached refs that haven't been sent to the model yet.
     // Never splice session.refs so list_references / pixelize_reference always keep access
@@ -65,16 +71,20 @@ class AgentController {
 
     store.pushChat({ kind: "user", text, ...(unsentRefs.length ? { refs: unsentRefs.length } : {}) });
 
+    const refNote = unsentRefs.length
+      ? `\n[attached references: ${unsentRefs.map((r) => `${r.id} "${r.name}" ${r.image.width}x${r.image.height}`).join(", ")}]`
+      : "";
+
     if (this.state?.status === "running") {
-      const refNote = unsentRefs.length
-        ? `\n[attached references: ${unsentRefs.map((r) => `${r.id} "${r.name}" ${r.image.width}x${r.image.height}`).join(", ")}]`
-        : "";
+      for (const r of unsentRefs) session.sentRefIds.add(r.id);
       this.state.queued.push(text + refNote);
-      return;
+      return true;
     }
 
-    if (this.state?.status === "waiting" && answerAsk(this.state, this.messages, text)) {
-      return this.loop();
+    if (this.state?.status === "waiting" && answerAsk(this.state, this.messages, text + refNote)) {
+      for (const r of unsentRefs) session.sentRefIds.add(r.id);
+      void this.loop();
+      return true;
     }
 
     const ctx = unsentRefs.length
@@ -86,7 +96,8 @@ class AgentController {
     this.state = newRun(`run_${Date.now().toString(36)}`, "local", text);
     useStore.setState((s) => ({ agent: { ...s.agent, startDepth: session.currentSeq } }));
     store.agentEvent({ k: "status", status: "running" });
-    return this.loop();
+    void this.loop();
+    return true;
   }
 
   stop() {

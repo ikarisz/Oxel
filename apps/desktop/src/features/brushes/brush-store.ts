@@ -13,7 +13,40 @@ import {
 import type { BrushDefinition, BrushSymmetry, OxcelPackage } from "./types";
 
 const STORAGE_KEY = "oxel.custom-brushes.v1";
+const BUILTIN_OVERRIDES_KEY = "oxel.builtin-brush-overrides.v1";
 const ACTIVE_KEY = "oxel.active-brush.v1";
+
+function loadBuiltinOverrides(): Record<string, BrushDefinition> {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(BUILTIN_OVERRIDES_KEY);
+    if (!raw) return {};
+    const obj = JSON.parse(raw) as Record<string, unknown>;
+    if (!obj || typeof obj !== "object") return {};
+    const out: Record<string, BrushDefinition> = {};
+    for (const [id, val] of Object.entries(obj)) {
+      if (val && typeof val === "object") {
+        out[id] = { ...normalizeBrush(val), id, builtin: true };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveBuiltinOverrides(brushes: BrushDefinition[]) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const overrides: Record<string, BrushDefinition> = {};
+    for (const b of brushes) {
+      if (b.builtin) overrides[b.id] = b;
+    }
+    localStorage.setItem(BUILTIN_OVERRIDES_KEY, JSON.stringify(overrides));
+  } catch {
+    // ignore quota errors
+  }
+}
 
 function loadCustomBrushes(): BrushDefinition[] {
   try {
@@ -87,7 +120,11 @@ export interface BrushStoreState {
   resetDefaults(): void;
 }
 
-const initialBrushes: BrushDefinition[] = [...DEFAULT_BRUSHES, ...loadCustomBrushes()];
+const initialOverrides = loadBuiltinOverrides();
+const initialBrushes: BrushDefinition[] = [
+  ...DEFAULT_BRUSHES.map((b) => initialOverrides[b.id] ?? b),
+  ...loadCustomBrushes(),
+];
 
 export const useBrushStore = create<BrushStoreState>((set, get) => ({
   brushes: initialBrushes,
@@ -151,6 +188,7 @@ export const useBrushStore = create<BrushStoreState>((set, get) => ({
         return updated;
       });
       saveCustomBrushes(next);
+      saveBuiltinOverrides(next);
       return { brushes: next };
     });
   },
@@ -229,6 +267,11 @@ export const useBrushStore = create<BrushStoreState>((set, get) => ({
   },
 
   resetDefaults() {
+    try {
+      if (typeof localStorage !== "undefined") localStorage.removeItem(BUILTIN_OVERRIDES_KEY);
+    } catch {
+      // ignore
+    }
     const custom = get().brushes.filter((b) => !b.builtin);
     const next = [...DEFAULT_BRUSHES, ...custom];
     set({ brushes: next });

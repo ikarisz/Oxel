@@ -30,6 +30,109 @@ export async function pickSave(defaultPath: string, filters: { name: string; ext
   }
 }
 
+// Browser fallback IndexedDB/in-memory blob store for Raw Asset Vault when running via `pnpm dev`
+const browserVaultBlobs = new Map<string, Uint8Array>();
+const BROWSER_VAULT_INDEX_KEY = "oxel.raw-vault.index.v1";
+
+function openVaultIdb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open("oxel_raw_vault_v1", 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains("blobs")) {
+          req.result.createObjectStore("blobs");
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function vaultPutBlob(id: string, data: Uint8Array): Promise<void> {
+  if (native) {
+    await invoke("vault_put_blob", data, { headers: { "x-id": encodeURIComponent(id) } });
+    return;
+  }
+  const copy = new Uint8Array(data);
+  browserVaultBlobs.set(id, copy);
+  const db = await openVaultIdb();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction("blobs", "readwrite");
+      tx.objectStore("blobs").put(copy, id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
+}
+
+export async function vaultGetBlob(id: string): Promise<Uint8Array> {
+  if (native) {
+    const buf = await invoke<ArrayBuffer>("vault_get_blob", { id });
+    return new Uint8Array(buf);
+  }
+  const mem = browserVaultBlobs.get(id);
+  if (mem) return mem;
+  const db = await openVaultIdb();
+  if (db) {
+    const hit = await new Promise<Uint8Array | null>((resolve) => {
+      const tx = db.transaction("blobs", "readonly");
+      const req = tx.objectStore("blobs").get(id);
+      req.onsuccess = () => resolve(req.result instanceof Uint8Array ? req.result : req.result ? new Uint8Array(req.result) : null);
+      req.onerror = () => resolve(null);
+    });
+    if (hit) {
+      browserVaultBlobs.set(id, hit);
+      return hit;
+    }
+  }
+  throw new Error(`Vault asset blob "${id}" not found`);
+}
+
+export async function vaultDeleteBlob(id: string): Promise<boolean> {
+  if (native) {
+    return invoke<boolean>("vault_delete_blob", { id });
+  }
+  const existed = browserVaultBlobs.delete(id);
+  const db = await openVaultIdb();
+  if (db) {
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction("blobs", "readwrite");
+      tx.objectStore("blobs").delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
+  return existed;
+}
+
+export async function vaultReadIndex(): Promise<string> {
+  if (native) {
+    return invoke<string>("vault_read_index");
+  }
+  try {
+    return typeof localStorage !== "undefined" ? (localStorage.getItem(BROWSER_VAULT_INDEX_KEY) ?? "[]") : "[]";
+  } catch {
+    return "[]";
+  }
+}
+
+export async function vaultWriteIndex(json: string): Promise<void> {
+  if (native) {
+    await invoke("vault_write_index", { json });
+    return;
+  }
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(BROWSER_VAULT_INDEX_KEY, json);
+  } catch {
+    /* ignore */
+  }
+}
+
 export async function getLaunchFile(): Promise<string | null> {
   if (!native) return null;
   try {
@@ -313,6 +416,29 @@ type Ev =
 const b64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 let fetchSeq = 0;
+
+export interface LocalAssetEntry {
+  name: string;
+  path: string;
+  ext: string;
+  size_bytes: number;
+  folder: string;
+}
+
+export async function scanLocalAssets(kind: "3d" | "audio" | "image" | "all" = "3d"): Promise<LocalAssetEntry[]> {
+  if (!native) return [];
+  try {
+    return await invoke<LocalAssetEntry[]>("scan_local_assets", { kind });
+  } catch {
+    return [];
+  }
+}
+
+export async function readLocalAsset(path: string): Promise<Uint8Array> {
+  if (!native) throw new Error("Local PC scan requires desktop app");
+  const buf = await invoke<ArrayBuffer>("read_local_asset", { path });
+  return new Uint8Array(buf);
+}
 
 /**
  * `fetch` for the LLM SDK: requests go through Rust, which adds the API key from the

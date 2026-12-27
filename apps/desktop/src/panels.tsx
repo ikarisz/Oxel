@@ -53,7 +53,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { cssColor, transformSelection } from "./canvas-view";
-import { BrushBar } from "./features/brushes";
+import { BrushBar } from "./features/brushes/BrushBar";
+import { useBrushStore } from "./features/brushes/brush-store";
 import { fitZoom, stepZoom, useStore, type ToolName } from "./store";
 
 const I = { size: 15, strokeWidth: 1.5 };
@@ -159,6 +160,9 @@ export function ToolOptions({ sprite }: { sprite: Sprite }) {
     clearSelection,
   } = useStore();
   const [onionCfgOpen, setOnionCfgOpen] = useState(false);
+  const activeBrushPixelPerfect = useBrushStore(
+    (s) => (s.brushes.find((b) => b.id === s.activeBrushId) ?? s.brushes[0])?.pixelPerfect ?? false,
+  );
 
   const t = TOOLS.find((x) => x.id === tool) ?? TOOLS[0]!;
   const fid = sprite.frames[frame]?.id;
@@ -178,7 +182,17 @@ export function ToolOptions({ sprite }: { sprite: Sprite }) {
           <span className="vsep" />
           <BrushBar sprite={sprite} onOpenStudio={() => set({ brushStudioOpen: true })} />
           <label className="check" title="Remove L-shaped corner pixels on 1px strokes">
-            <input type="checkbox" checked={pixelPerfect} onChange={(e) => set({ pixelPerfect: e.target.checked })} />
+            <input
+              type="checkbox"
+              checked={activeBrushPixelPerfect}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                set({ pixelPerfect: checked });
+                const bs = useBrushStore.getState();
+                const ab = bs.brushes.find((b) => b.id === bs.activeBrushId);
+                if (ab) bs.updateBrush(ab.id, { pixelPerfect: checked });
+              }}
+            />
             Pixel-perfect
           </label>
         </>

@@ -3,6 +3,7 @@ import type { AgentEvent } from "@oxel/protocol";
 import { create } from "zustand";
 import { detectModels, keyInfo, mcpInfo, type DetectedModel, type McpInfo, type Provider } from "./native";
 import { Session, type SessionEvents } from "./session";
+import { useWorkspaceTabs } from "./workspace-tabs";
 
 export type ToolName =
   | "pencil"
@@ -106,6 +107,11 @@ interface State {
   convert3dOpen: boolean;
   pluginsOpen: boolean;
   brushStudioOpen: boolean;
+  tilesetOpen: boolean;
+  sfxOpen: boolean;
+  lightingOpen: boolean;
+  vaultOpen: boolean;
+  pipelineOpen: boolean;
   resizeOpen: boolean;
   exportModalOpen: boolean;
 
@@ -191,12 +197,17 @@ export const useStore = create<State>((set, get) => {
     convert3dOpen: false,
     pluginsOpen: false,
     brushStudioOpen: false,
+    tilesetOpen: false,
+    sfxOpen: false,
+    lightingOpen: false,
+    vaultOpen: false,
+    pipelineOpen: false,
     resizeOpen: false,
     exportModalOpen: false,
 
     hasKey: false,
     provider: null,
-    model: localStorage.getItem("oxel.model") || "claude-opus-5-5",
+    model: (typeof localStorage !== "undefined" ? localStorage.getItem("oxel.model") : null) || "claude-opus-5-5",
     models: [],
     detectingModels: false,
     mcp: null,
@@ -204,7 +215,19 @@ export const useStore = create<State>((set, get) => {
     mcpBusy: false,
     agent: idleAgent(),
 
-    set: (p) => set(p),
+    set: (p) => {
+      const tabs = useWorkspaceTabs.getState();
+      const rest = { ...p };
+      if (p.convert3dOpen === true) { tabs.openTab("convert3d"); rest.convert3dOpen = false; }
+      if (p.pluginsOpen === true) { tabs.openTab("plugins"); rest.pluginsOpen = false; }
+      if (p.brushStudioOpen === true) { tabs.openTab("brushes"); rest.brushStudioOpen = false; }
+      if (p.tilesetOpen === true) { tabs.openTab("tileset"); rest.tilesetOpen = false; }
+      if (p.sfxOpen === true) { tabs.openTab("audio"); rest.sfxOpen = false; }
+      if (p.lightingOpen === true) { tabs.openTab("lighting"); rest.lightingOpen = false; }
+      if (p.vaultOpen === true) { tabs.openTab("vault"); rest.vaultOpen = false; }
+      if (p.pipelineOpen === true) { tabs.openTab("atlas"); rest.pipelineOpen = false; }
+      set(rest);
+    },
 
     swapColors() {
       const { color, secondaryColor } = get();
@@ -277,11 +300,15 @@ export const useStore = create<State>((set, get) => {
         agentCursor: null,
       });
       events.changed();
+      useWorkspaceTabs.getState().openTab("pixel", s ? `2D · ${path ? path.split(/[\\/]/).pop()?.replace(/\.pxl$/i, "") : "Sprite"}` : "2D Editor");
       return session;
     },
 
     close() {
       set({ session: null, selection: null, agent: idleAgent(), agentCursor: null });
+      const wt = useWorkspaceTabs.getState();
+      const pTab = wt.tabs.find((t) => t.kind === "pixel");
+      if (pTab) wt.closeTab(pTab.id);
     },
 
     agentEvent(ev) {

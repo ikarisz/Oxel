@@ -222,7 +222,7 @@ export const brushMcpTools: McpExtraTool[] = [
         });
 
         if (!res.command) return ok(`Brush "${brush.name}" made 0 pixel changes.`);
-        const applied = session.dispatch(res.command);
+        const applied = session.dispatch(res.command, "agent");
         if (!applied) return err("Failed to apply brush stroke command.");
         return ok(`Stroked "${brush.name}" (${brush.mode}, ${res.pixelCount} px) on layer "${layer.name}" frame ${frameIdx}.`);
       } catch (e) {

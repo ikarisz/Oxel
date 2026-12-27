@@ -100,8 +100,14 @@ export const pluginMcpTools: McpExtraTool[] = [
         if (!applied) return err(`Failed to commit commands from plugin "${plugin.name}".`);
       }
 
+      if (!dryRun && outcome.brushes?.length) {
+        const bs = useBrushStore.getState();
+        for (const b of outcome.brushes) bs.addBrush(b);
+      }
+
+      const brushNote = !dryRun && outcome.brushes?.length ? `, ${outcome.brushes.length} brush(es) added` : "";
       const content: ToolResult["content"] = [
-        { type: "text", text: `${dryRun ? "[Dry run] " : ""}${outcome.message} (${outcome.commands.length} command(s))` },
+        { type: "text", text: `${dryRun ? "[Dry run] " : ""}${outcome.message} (${outcome.commands.length} command(s)${brushNote})` },
       ];
       if (wantPreview && outcome.previewImage) {
         content.push({ type: "image", png: encodePng(outcome.previewImage) });

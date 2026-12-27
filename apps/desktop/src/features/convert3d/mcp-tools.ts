@@ -144,6 +144,9 @@ const CAMERA_STYLE_SCHEMA_PROPS = {
   roll: { type: "number", description: "Camera roll in degrees." },
   projection: { type: "string", enum: ["orthographic", "perspective"] },
   zoom: { type: "number", description: "Camera zoom factor (0.25..4.0)." },
+  pan_x: { type: "number", description: "Camera horizontal pan offset (-1..1)." },
+  pan_y: { type: "number", description: "Camera vertical pan offset (-1..1)." },
+  fov: { type: "number", description: "Perspective field of view in degrees (15..90)." },
   width: { type: "number", description: "Target pixel width (16..256)." },
   height: { type: "number", description: "Target pixel height (16..256)." },
   light_azimuth: { type: "number", description: "Directional light azimuth angle in degrees (-180..180)." },
@@ -432,7 +435,7 @@ export const convert3dMcpTools: McpExtraTool[] = createConvert3dMcpTools({
     ]);
     const st = useStore.getState();
     const session = st.session ?? newDocument();
-    const ok = session.dispatch(cmds.length === 1 ? cmds[0]! : { t: "batch", label, cmds });
+    const ok = session.dispatch(cmds.length === 1 ? cmds[0]! : { t: "batch", label, cmds }, "agent");
     if (!ok) {
       throw new Error(useStore.getState().status || "Failed to apply 3D bake commands.");
     }

@@ -23,10 +23,14 @@ const MAX_RECENT_WORKS: usize = 32;
 const MAX_CREATED_SUBDIR_DEPTH: usize = 4;
 
 const WRITE_EXTS: &[&str] = &[
-    "pxl", "oxcel", "png", "gif", "json", "tres", "glb", "gltf", "obj", "js", "mjs", "txt", "md",
+    "pxl", "oxcel", "png", "gif", "json", "tres", "tmj", "ldtk", "tpsheet", "atlas", "xml",
+    "wav", "glb", "gltf", "obj", "js", "mjs", "txt", "md",
 ];
 
-const READ_ONLY_EXTRA_EXTS: &[&str] = &["jpg", "jpeg", "webp", "bmp", "bin"];
+const READ_ONLY_EXTRA_EXTS: &[&str] = &[
+    "jpg", "jpeg", "webp", "bmp", "svg", "bin", "ogg", "mp3", "flac", "fbx", "dae", "mtl",
+    "ttf", "otf", "woff", "woff2", "glsl", "wgsl", "gdshader", "lua", "ts",
+];
 
 const PLUGIN_FORMATS: &[&str] = &["oxcel", "json", "js", "mjs"];
 
@@ -1097,6 +1101,78 @@ pub fn delete_user_brush(id: String) -> Result<bool, String> {
     delete_dir_entry(&dir, &id, &["oxcel"])
 }
 
+const MAX_VAULT_BLOB_BYTES: usize = 64 * 1024 * 1024; // 64 MiB per vault asset
+const MAX_VAULT_INDEX_BYTES: usize = 8 * 1024 * 1024; // 8 MiB manifest JSON
+
+#[tauri::command]
+pub async fn vault_put_blob(request: Request<'_>) -> Result<(), String> {
+    let raw_id = request
+        .headers()
+        .get("x-id")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .ok_or("missing x-id header")?;
+    let safe_id = validate_safe_id(&raw_id)?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("expected raw bytes".into());
+    };
+    if bytes.len() > MAX_VAULT_BLOB_BYTES {
+        return Err("Vault asset exceeds 64 MiB limit".into());
+    }
+    let dir = app_subdir("vault")?;
+    let dest = dir.join(format!("{safe_id}.blob"));
+    config::atomic_write_async(dest, bytes.to_vec(), false).await
+}
+
+#[tauri::command]
+pub async fn vault_get_blob(id: String) -> Result<Response, String> {
+    let safe_id = validate_safe_id(&id)?;
+    let dir = app_subdir("vault")?;
+    let src = dir.join(format!("{safe_id}.blob"));
+    if !src.is_file() {
+        return Err(format!("Vault asset not found: {safe_id}"));
+    }
+    let bytes = tokio::fs::read(&src)
+        .await
+        .map_err(|e| format!("read vault blob {safe_id}: {e}"))?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn vault_delete_blob(id: String) -> Result<bool, String> {
+    let safe_id = validate_safe_id(&id)?;
+    let dir = app_subdir("vault")?;
+    let src = dir.join(format!("{safe_id}.blob"));
+    if src.is_file() {
+        fs::remove_file(&src).map_err(|e| format!("delete vault blob {safe_id}: {e}"))?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+pub fn vault_read_index() -> Result<String, String> {
+    let dir = app_subdir("vault")?;
+    let p = dir.join("index.json");
+    if !p.is_file() {
+        return Ok("[]".into());
+    }
+    fs::read_to_string(&p).map_err(|e| format!("read vault index: {e}"))
+}
+
+#[tauri::command]
+pub async fn vault_write_index(json: String) -> Result<(), String> {
+    if json.len() > MAX_VAULT_INDEX_BYTES {
+        return Err("Vault index exceeds 8 MiB limit".into());
+    }
+    let _: serde_json::Value =
+        serde_json::from_str(&json).map_err(|e| format!("Invalid vault index JSON: {e}"))?;
+    let dir = app_subdir("vault")?;
+    let p = dir.join("index.json");
+    config::atomic_write_async(p, json.into_bytes(), false).await
+}
+
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
@@ -1113,6 +1189,116 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[derive(Serialize)]
+pub struct LocalAssetEntry {
+    pub name: String,
+    pub path: String,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub folder: String,
+}
+
+fn user_asset_dirs() -> Vec<(&'static str, PathBuf)> {
+    let mut dirs = Vec::new();
+    if let Some(d) = dirs::download_dir() {
+        dirs.push(("Downloads", d));
+    }
+    if let Some(d) = dirs::desktop_dir() {
+        dirs.push(("Desktop", d));
+    }
+    if let Some(d) = dirs::document_dir() {
+        dirs.push(("Documents", d));
+    }
+    dirs
+}
+
+fn scan_dir_recursive(
+    folder_label: &str,
+    dir: &Path,
+    depth: usize,
+    max_depth: usize,
+    exts: &[&str],
+    out: &mut Vec<LocalAssetEntry>,
+    limit: usize,
+) {
+    if depth > max_depth || out.len() >= limit {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "target-build" | "dist" | ".git") {
+            continue;
+        }
+        if p.is_dir() {
+            scan_dir_recursive(folder_label, &p, depth + 1, max_depth, exts, out, limit);
+        } else if p.is_file() {
+            if let Some(ext) = p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase()) {
+                if exts.contains(&ext.as_str()) && !is_denied_path(&p) {
+                    let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    out.push(LocalAssetEntry {
+                        name,
+                        path: p.display().to_string(),
+                        ext,
+                        size_bytes,
+                        folder: folder_label.to_string(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub fn scan_local_assets(kind: Option<String>) -> Vec<LocalAssetEntry> {
+    let exts: &[&str] = match kind.as_deref() {
+        Some("3d") => &["glb", "gltf", "obj", "fbx", "blend"],
+        Some("audio") => &["wav", "ogg", "mp3", "flac"],
+        Some("image") => &["png", "jpg", "jpeg", "webp", "pxl"],
+        _ => &["glb", "gltf", "obj", "fbx", "blend", "png", "pxl", "wav", "ogg", "mp3"],
+    };
+    let mut out = Vec::new();
+    for (label, dir) in user_asset_dirs() {
+        if dir.is_dir() {
+            scan_dir_recursive(label, &dir, 0, 4, exts, &mut out, 120);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn read_local_asset(path: String) -> Result<Response, String> {
+    check_raw_path_hygiene(&path)?;
+    let canon = canonicalize_clean(Path::new(&path)).map_err(|e| format!("{path}: {e}"))?;
+    if is_denied_path(&canon) {
+        return Err("Access denied".into());
+    }
+    let allowed_dir = user_asset_dirs().into_iter().any(|(_, d)| {
+        let dc = canonicalize_clean(&d).unwrap_or(d);
+        path_within(&canon, &dc)
+    });
+    if !allowed_dir {
+        return Err("Local quick-load only reads files inside Downloads, Desktop, or Documents".into());
+    }
+    let ext = extract_extension(&canon)?;
+    const LOCAL_READ_EXTS: &[&str] = &["glb", "gltf", "obj", "mtl", "png", "jpg", "jpeg", "webp", "wav", "ogg", "mp3", "pxl", "oxcel"];
+    if !LOCAL_READ_EXTS.contains(&ext.as_str()) {
+        return Err(format!("Unsupported local asset extension '.{ext}' (use Blender/export to .glb or .obj for .blend/.fbx)"));
+    }
+    let meta = tokio::fs::metadata(&canon).await.map_err(|e| format!("{}: {e}", canon.display()))?;
+    if meta.len() as usize > MAX_FILE_BYTES {
+        return Err("File exceeds size limit".into());
+    }
+    tokio::fs::read(&canon)
+        .await
+        .map(Response::new)
+        .map_err(|e| format!("{}: {e}", canon.display()))
 }
 
 #[cfg(test)]

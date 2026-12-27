@@ -40,6 +40,7 @@ import {
   decodeOxcel,
   encodeOxcel,
   encodeOxcelString,
+  normalizeBrush,
   normalizePluginManifest,
 } from "../brushes/oxcel-format";
 import type { OxcelPackage, OxcelPluginManifest } from "../brushes/types";
@@ -76,16 +77,19 @@ const ALLOWED_COMMAND_TYPES = new Set<CommandType>([
 
 /** Static denylist preventing user plugins from reaching DOM, Tauri IPC, network, or prototype escape hatches. */
 const FORBIDDEN_SOURCE_PATTERNS: Array<{ re: RegExp; reason: string }> = [
-  { re: /\bwindow\b/, reason: "DOM window access is forbidden in plugins" },
+  { re: /\b(window|top|parent|frames|opener)\b/, reason: "DOM window/frame access is forbidden in plugins" },
   { re: /\bdocument\b/, reason: "DOM document access is forbidden in plugins" },
-  { re: /\bglobalThis\b/, reason: "globalThis access is forbidden in plugins" },
+  { re: /\b(globalThis|self)\b/, reason: "globalThis/self access is forbidden in plugins" },
   { re: /\b__TAURI\w*\b/, reason: "Tauri IPC access is forbidden in plugins" },
-  { re: /\bfetch\b|\bXMLHttpRequest\b|\bWebSocket\b/, reason: "Network access is forbidden in plugins" },
-  { re: /\blocalStorage\b|\bsessionStorage\b|\bindexedDB\b/, reason: "Browser storage access is forbidden in plugins" },
-  { re: /\bnavigator\b|\blocation\b|\bhistory\b/, reason: "Browser environment access is forbidden in plugins" },
-  { re: /\beval\b|\bFunction\b|\bimport\s*\(|\brequire\s*\(/, reason: "Dynamic code execution/import is forbidden" },
-  { re: /\b__proto__\b|\bconstructor\b|\bprototype\b/, reason: "Prototype chain access is forbidden" },
-  { re: /\bprocess\b|\bDeno\b|\bBun\b/, reason: "Runtime process access is forbidden" },
+  { re: /\b(fetch|XMLHttpRequest|WebSocket|EventSource)\b/, reason: "Network access is forbidden in plugins" },
+  { re: /\b(localStorage|sessionStorage|indexedDB|caches)\b/, reason: "Browser storage access is forbidden in plugins" },
+  { re: /\b(navigator|location|history)\b/, reason: "Browser environment access is forbidden in plugins" },
+  { re: /\b(Worker|SharedWorker|ServiceWorker|BroadcastChannel|MessageChannel|WebAssembly|importScripts)\b/, reason: "Worker/Wasm/channel APIs are forbidden in plugins" },
+  { re: /\b(eval|Function|Reflect|Proxy)\b|\bimport\s*\(|\brequire\s*\(/, reason: "Dynamic code execution/import is forbidden" },
+  { re: /\b(__proto__|constructor|prototype)\b/, reason: "Prototype chain access is forbidden" },
+  { re: /\[[^\]]*[+`][^\]]*\]/, reason: "Dynamic computed property concatenation is forbidden in plugins" },
+  { re: /\b(fromCharCode|fromCodePoint|atob|unescape|decodeURI|decodeURIComponent)\b/, reason: "Encoded string construction is forbidden in plugins" },
+  { re: /\b(process|Deno|Bun)\b/, reason: "Runtime process access is forbidden" },
 ];
 
 export function validatePluginSource(source: string): void {
@@ -105,17 +109,31 @@ export function compileUserPlugin(manifest: OxcelPluginManifest, enabled = true)
   const factory = new Function(
     "ctx",
     "window",
+    "top",
+    "parent",
+    "frames",
+    "opener",
     "document",
     "globalThis",
     "self",
     "fetch",
     "XMLHttpRequest",
     "WebSocket",
+    "EventSource",
     "localStorage",
     "sessionStorage",
     "indexedDB",
+    "caches",
     "navigator",
     "location",
+    "history",
+    "Worker",
+    "SharedWorker",
+    "ServiceWorker",
+    "BroadcastChannel",
+    "MessageChannel",
+    "WebAssembly",
+    "importScripts",
     "Function",
     "Proxy",
     "Reflect",
@@ -144,8 +162,12 @@ export function compileUserPlugin(manifest: OxcelPluginManifest, enabled = true)
       }
       const res = raw as Partial<PluginRunResult>;
       const commands = Array.isArray(res.commands) ? res.commands : [];
+      const brushes = Array.isArray(res.brushes)
+        ? res.brushes.map((b, i) => normalizeBrush(b, i))
+        : undefined;
       return {
         commands,
+        ...(brushes?.length ? { brushes } : {}),
         message: typeof res.message === "string" ? res.message.slice(0, 280) : undefined,
       };
     },
@@ -200,18 +222,26 @@ const safeUtilsImpl: PluginSafeUtils = {
 const SAFE_UTILS: PluginSafeUtils = Object.freeze(safeUtilsImpl);
 
 function buildSnapshot(sprite: Sprite, opts: PluginRunOptions): PluginSpriteSnapshot {
-  const activeLayer =
-    sprite.layers.find((l) => l.id === opts.layerId || l.name === opts.layerId) ??
+  let activeLayer =
     [...sprite.layers].reverse().find((l) => l.kind === "raster") ??
     sprite.layers[0];
+  if (opts.layerId !== undefined) {
+    const found = sprite.layers.find((l) => l.id === opts.layerId || l.name === opts.layerId);
+    if (!found) throw new Error(`Layer "${opts.layerId}" not found`);
+    activeLayer = found;
+  }
   if (!activeLayer) throw new Error("Sprite has no layers");
 
   let activeFrameIndex = 0;
-  if (typeof opts.frameIndex === "number" && opts.frameIndex >= 0 && opts.frameIndex < sprite.frames.length) {
+  if (typeof opts.frameIndex === "number") {
+    if (!Number.isInteger(opts.frameIndex) || opts.frameIndex < 0 || opts.frameIndex >= sprite.frames.length) {
+      throw new Error(`Frame index ${opts.frameIndex} out of range (0..${sprite.frames.length - 1})`);
+    }
     activeFrameIndex = opts.frameIndex;
-  } else if (opts.frameId) {
+  } else if (opts.frameId !== undefined) {
     const idx = sprite.frames.findIndex((f) => f.id === opts.frameId);
-    if (idx >= 0) activeFrameIndex = idx;
+    if (idx < 0) throw new Error(`Frame "${opts.frameId}" not found`);
+    activeFrameIndex = idx;
   }
   const activeFrame = sprite.frames[activeFrameIndex] ?? sprite.frames[0];
   if (!activeFrame) throw new Error("Sprite has no frames");
@@ -221,7 +251,29 @@ function buildSnapshot(sprite: Sprite, opts: PluginRunOptions): PluginSpriteSnap
     activeColor = opts.activeColor;
   } else if (typeof opts.activeColor === "string") {
     try {
-      activeColor = parseHex(opts.activeColor);
+      const rgba = parseHex(opts.activeColor);
+      if (sprite.colorMode === "indexed") {
+        // Map RGBA hex string to nearest palette index (1..n)
+        const tr = (rgba >>> 24) & 0xff;
+        const tg = (rgba >>> 16) & 0xff;
+        const tb = (rgba >>> 8) & 0xff;
+        let bestIdx = 1;
+        let bestDist = Infinity;
+        for (let i = 1; i < sprite.palette.colors.length; i++) {
+          const c = sprite.palette.colors[i] ?? 0;
+          const dr = ((c >>> 24) & 0xff) - tr;
+          const dg = ((c >>> 16) & 0xff) - tg;
+          const db = ((c >>> 8) & 0xff) - tb;
+          const d = dr * dr + dg * dg + db * db;
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        activeColor = bestIdx;
+      } else {
+        activeColor = rgba;
+      }
     } catch {
       activeColor = 1;
     }
@@ -229,7 +281,7 @@ function buildSnapshot(sprite: Sprite, opts: PluginRunOptions): PluginSpriteSnap
 
   const frozenPalette = Object.freeze({
     colors: Object.freeze([...sprite.palette.colors]),
-    ramps: Object.freeze(sprite.palette.ramps.map((r) => Object.freeze({ ...r, indices: [...r.indices] }))),
+    ramps: Object.freeze(sprite.palette.ramps.map((r) => Object.freeze({ ...r, indices: Object.freeze([...r.indices]) as number[] }))),
   });
 
   return Object.freeze({

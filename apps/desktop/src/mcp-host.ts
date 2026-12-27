@@ -1,9 +1,13 @@
 import { allTools, executeTool, type ToolResult } from "@oxel/agent-tools";
 import { handleMcp, type McpExtraTool, type McpHost } from "@oxel/agent-runner";
 import pkg from "../package.json";
-import { brushMcpTools } from "./features/brushes";
-import { convert3dMcpTools } from "./features/convert3d";
-import { pluginMcpTools } from "./features/plugins";
+import { audioMcpTools } from "./features/audio/mcp-tools";
+import { brushMcpTools } from "./features/brushes/mcp-tools";
+import { convert3dMcpTools } from "./features/convert3d/mcp-tools";
+import { pipelineMcpTools } from "./features/pipeline/mcp-tools";
+import { pluginMcpTools } from "./features/plugins/mcp-tools";
+import { studio3dMcpTools } from "./features/studio3d/mcp-tools";
+import { vaultMcpTools } from "./features/vault/mcp-tools";
 import { EXPORTS, exportAs, newDocument, openPath, save, type ExportKind } from "./files";
 import { listRecentWorks, onMcpRequest } from "./native";
 import { useStore } from "./store";
@@ -132,7 +136,7 @@ const desktopTools: McpExtraTool[] = [
     run: async (a) => {
       try {
         const path = asOptionalString(a.path, "path");
-        const p = await save(false, path);
+        const p = await save(false, path, true);
         return p ? text(`Saved ${p}`) : text("Not saved (no open document or cancelled).", true);
       } catch (e) {
         return text(`Failed to save: ${String(e)}`, true);
@@ -165,12 +169,17 @@ const desktopTools: McpExtraTool[] = [
         const scale = asOptionalNumber(a.scale, "scale", 1, 8);
         const padding = asOptionalNumber(a.padding, "padding", 0, 32);
         const includeNormalSheet = asOptionalBool(a.include_normal_sheet, "include_normal_sheet");
-        const out = await exportAs(kind as ExportKind, path, {
-          ...(tag !== undefined ? { tag } : {}),
-          ...(scale !== undefined ? { scale } : {}),
-          ...(padding !== undefined ? { padding } : {}),
-          ...(includeNormalSheet !== undefined ? { includeNormalSheet } : {}),
-        });
+        const out = await exportAs(
+          kind as ExportKind,
+          path,
+          {
+            ...(tag !== undefined ? { tag } : {}),
+            ...(scale !== undefined ? { scale } : {}),
+            ...(padding !== undefined ? { padding } : {}),
+            ...(includeNormalSheet !== undefined ? { includeNormalSheet } : {}),
+          },
+          true,
+        );
         return out.length ? text(`Wrote ${out.join(", ")}`) : text("Nothing exported (no sprite open).", true);
       } catch (e) {
         return text(`Export failed: ${String(e)}`, true);
@@ -182,8 +191,12 @@ const desktopTools: McpExtraTool[] = [
 const extra: McpExtraTool[] = [
   ...desktopTools,
   ...convert3dMcpTools,
+  ...studio3dMcpTools,
   ...brushMcpTools,
   ...pluginMcpTools,
+  ...audioMcpTools,
+  ...vaultMcpTools,
+  ...pipelineMcpTools,
 ];
 
 let cursorClearTimer: ReturnType<typeof setTimeout> | null = null;

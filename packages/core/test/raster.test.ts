@@ -1,6 +1,25 @@
 import { describe, expect, it } from "vitest";
-import { curve, ellipse, floodMask, line, pixelPerfect, plotToPatch, polygon, polyline, rect, type Point } from "../src/index";
-import { makeDoc } from "./helpers";
+import {
+  aaEllipse,
+  aaLine,
+  applyCommand,
+  celKey,
+  curve,
+  ellipse,
+  floodMask,
+  line,
+  pixelPerfect,
+  plotToPatch,
+  polygon,
+  polyline,
+  readRegion,
+  rect,
+  resolveCel,
+  rgba,
+  softBrushStroke,
+  type Point,
+} from "../src/index";
+import { addLayer, makeDoc } from "./helpers";
 
 const key = (pts: Point[]) => new Set(pts.map(([x, y]) => `${x},${y}`));
 
@@ -99,5 +118,54 @@ describe("plotToPatch", () => {
     const cmd = plotToPatch(doc.sprite!, "l", "f0", [{ points: [[-2, 0], [3, 2]], value: 1 }]);
     expect(cmd).toMatchObject({ t: "cel.patch", region: { x: 0, y: 0, w: 4, h: 3 } });
     expect(plotToPatch(doc.sprite!, "l", "f0", [])).toBeNull();
+  });
+});
+
+describe("softBrushStroke & AA primitives (PLAN §18.2)", () => {
+  it("aaLine produces smooth fractional coverage along diagonals", () => {
+    const px = aaLine(0, 0, 8, 3);
+    expect(px.length).toBeGreaterThan(9);
+    const hasFractional = px.some((p) => p.alpha > 0.05 && p.alpha < 0.95);
+    expect(hasFractional).toBe(true);
+  });
+
+  it("aaEllipse produces anti-aliased SDF coverage", () => {
+    const ring = aaEllipse(16, 16, 8, 6, false);
+    const disc = aaEllipse(16, 16, 8, 6, true);
+    expect(ring.some((p) => p.alpha > 0.1 && p.alpha < 0.9)).toBe(true);
+    expect(disc.length).toBeGreaterThan(ring.length);
+  });
+
+  it("softBrushStroke paints soft falloff on rgba sprite with minimal dirty region", () => {
+    const doc = makeDoc(32, 32, "rgba");
+    const lyr = addLayer(doc, "paint");
+    const { command, region } = softBrushStroke(
+      doc.sprite!,
+      lyr.id,
+      "f0",
+      [
+        { x: 6, y: 16, pressure: 0.4 },
+        { x: 24, y: 16, pressure: 1.0 },
+      ],
+      {
+        size: 8,
+        hardness: 0.25,
+        opacity: 0.8,
+        flow: 0.6,
+        spacing: 0.25,
+        color: rgba(242, 102, 46, 255),
+      },
+    );
+    expect(command).not.toBeNull();
+    expect(region).not.toBeNull();
+    expect(region!.w).toBeLessThan(32);
+    expect(region!.h).toBeLessThan(32);
+
+    applyCommand(doc, command!);
+    const px = readRegion(doc.sprite!, resolveCel(doc.sprite!, celKey(lyr.id, "f0")), region!);
+    const alphas = [...px].map((v) => v & 0xff);
+    // Max alpha must be capped near opacity (0.8 * 255 = 204) and edge must be soft
+    expect(Math.max(...alphas)).toBeLessThanOrEqual(205);
+    expect(alphas.some((a) => a > 10 && a < 180)).toBe(true);
   });
 });

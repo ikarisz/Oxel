@@ -41,12 +41,14 @@ export function ClaudePanel() {
   const running = view.status === "running";
   const activeLayerName = session?.doc.sprite?.layers.find((l) => l.id === layerId)?.name;
 
-  const send = (t = text.trim()) => {
+  const send = async (t = text.trim()) => {
     if (!t || !session) return;
     const f = session.doc.sprite?.frames[frame]?.id;
-    void agent.prompt(t, { ...(layerId ? { layerId } : {}), ...(f ? { frameId: f } : {}) });
-    setText("");
-    setRefs([]);
+    const accepted = await agent.prompt(t, { ...(layerId ? { layerId } : {}), ...(f ? { frameId: f } : {}) });
+    if (accepted) {
+      setText("");
+      setRefs([]);
+    }
   };
 
   const attach = async (files: FileList | File[] | null) => {

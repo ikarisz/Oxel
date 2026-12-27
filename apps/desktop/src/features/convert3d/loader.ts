@@ -194,8 +194,15 @@ export function parseObj(text: string, name = "Model.obj", mtlText?: string): Sc
         }
 
         if (hasVertexColors) {
-          b.hasColors = true;
+          if (!b.hasColors) {
+            b.hasColors = true;
+            // Backfill earlier vertices in this bucket so colors stays aligned with positions
+            const existingVerts = b.positions.length / 3 - 1;
+            for (let k = 0; k < existingVerts; k++) b.colors.push(1, 1, 1, 1);
+          }
           b.colors.push(colList[vi * 4]!, colList[vi * 4 + 1]!, colList[vi * 4 + 2]!, colList[vi * 4 + 3]!);
+        } else if (b.hasColors) {
+          b.colors.push(1, 1, 1, 1);
         }
 
         faceVerts.push(outIdx);
@@ -811,7 +818,10 @@ export function loadModelFromText(text: string, filename: string): Scene3D {
     const json = JSON.parse(text) as GltfRoot;
     return parseGltfJson(json, [], filename);
   }
-  return parseObj(text, filename);
+  if (lower.endsWith(".obj") || (!lower.includes(".") && /(?:^|\n)\s*(?:v|vn|vt|f|o|g|mtllib|usemtl)\s+/m.test(text))) {
+    return parseObj(text, filename);
+  }
+  throw new Error(`Unsupported 3D model format for "${filename}". Supported formats: .glb, .gltf, .obj.`);
 }
 
 /** Count total triangles across all instanced nodes in a scene. */

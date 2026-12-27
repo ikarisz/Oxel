@@ -15,6 +15,7 @@ export * from "./codec/oxcel";
 
 export * from "./raster/primitives";
 export * from "./raster/to-patch";
+export * from "./raster/brush";
 
 export * from "./render/composite";
 export * from "./render/png";
@@ -36,10 +37,16 @@ export * from "./ops/font";
 export * from "./ops/selection";
 export * from "./ops/layers";
 export * from "./ops/human-art";
+export * from "./ops/tileset";
+
+export * from "./audio/sfx";
+export * from "./audio/workstation";
 
 export * from "./render/sheet";
 
 export * from "./export/gif";
 export * from "./export/formats";
+export * from "./export/atlas";
+export * from "./studio3d";
 
 export * from "./runtime";

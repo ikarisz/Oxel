@@ -93,6 +93,7 @@ export interface PluginManagerModalProps {
   activeFrameId?: string | null;
   activeColor?: number | string;
   onApplyCommands?: (cmds: Command[], label: string) => void;
+  embedded?: boolean;
 }
 
 type ModalTab = "browse" | "studio" | "install";
@@ -242,13 +243,19 @@ export function PluginManagerModal(props: PluginManagerModalProps) {
       flash(out.error ?? out.message, "err");
       return;
     }
+    if (out.brushes?.length) {
+      const bs = useBrushStore.getState();
+      for (const b of out.brushes) bs.addBrush(b);
+    }
     if (out.commands.length) {
       commitCommands(out.commands, `Plugin: ${selectedPlugin.name}`);
       setPreviewImg(null);
-      flash(out.message);
-    } else {
-      flash(out.message);
     }
+    flash(
+      out.brushes?.length
+        ? `${out.message} (+${out.brushes.length} brush${out.brushes.length === 1 ? "" : "es"})`
+        : out.message,
+    );
   };
 
   const handleExportPlugin = async (id: string) => {
@@ -391,12 +398,12 @@ export function PluginManagerModal(props: PluginManagerModalProps) {
   };
 
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className={props.embedded ? "tab-studio-wrap" : "scrim"} onMouseDown={(e) => !props.embedded && e.target === e.currentTarget && onClose()}>
       <div
-        className="modal"
+        className={`modal${props.embedded ? " embedded-studio" : ""}`}
         role="dialog"
         aria-label="Oxel Plugin Manager"
-        style={{ width: "min(960px, calc(100vw - 32px))", maxHeight: "calc(100vh - 48px)", display: "flex", flexDirection: "column" }}
+        style={{ width: props.embedded ? "min(1160px, 100%)" : "min(960px, calc(100vw - 32px))", maxHeight: props.embedded ? "100%" : "calc(100vh - 48px)", display: "flex", flexDirection: "column" }}
       >
         <header style={{ gap: 10, flexShrink: 0 }}>
           <Puzzle size={16} strokeWidth={1.5} />
@@ -440,7 +447,7 @@ export function PluginManagerModal(props: PluginManagerModalProps) {
             {/* Left plugin list */}
             <div style={{ borderRight: "1px solid var(--line)", display: "flex", flexDirection: "column", minHeight: 0, background: "var(--bg)" }}>
               <div className="row" style={{ padding: "8px 10px", borderBottom: "1px solid var(--line)", gap: 4, flexWrap: "wrap" }}>
-                {(["all", "filter", "generator", "palette"] as const).map((k) => (
+                {(["all", "filter", "generator", "palette", "brush-pack"] as const).map((k) => (
                   <button
                     key={k}
                     type="button"
@@ -623,6 +630,7 @@ export function PluginManagerModal(props: PluginManagerModalProps) {
                   <option value="filter">Filter</option>
                   <option value="generator">Generator</option>
                   <option value="palette">Palette</option>
+                  <option value="brush-pack">Brush Pack</option>
                 </select>
               </div>
               <div>
@@ -634,6 +642,97 @@ export function PluginManagerModal(props: PluginManagerModalProps) {
             <div>
               <label className="muted" style={{ fontSize: 11, display: "block", marginBottom: 4 }}>Description</label>
               <input className="field" value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
+            </div>
+
+            <div style={{ border: "1px solid var(--line)", borderRadius: 8, padding: 10, background: "var(--bg)" }}>
+              <div className="row" style={{ justifyContent: "space-between", marginBottom: draft.params.length ? 8 : 0 }}>
+                <span className="muted" style={{ fontSize: 11 }}>Parameters ({draft.params.length})</span>
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={() => {
+                    const idx = draft.params.length + 1;
+                    setDraft({
+                      ...draft,
+                      params: [
+                        ...draft.params,
+                        { key: `param${idx}`, label: `Param ${idx}`, type: "number", default: 1, min: 0, max: 10, step: 1 },
+                      ],
+                    });
+                  }}
+                >
+                  <Plus size={12} strokeWidth={1.75} /> Add param
+                </button>
+              </div>
+              {draft.params.map((pm, idx) => (
+                <div key={idx} style={{ display: "grid", gridTemplateColumns: "1fr 1fr 90px 80px 28px", gap: 6, marginBottom: 6, alignItems: "center" }}>
+                  <input
+                    className="field mono"
+                    style={{ fontSize: 11 }}
+                    placeholder="key"
+                    value={pm.key}
+                    onChange={(e) => {
+                      const next = [...draft.params];
+                      next[idx] = { ...pm, key: e.target.value };
+                      setDraft({ ...draft, params: next });
+                    }}
+                  />
+                  <input
+                    className="field"
+                    style={{ fontSize: 11 }}
+                    placeholder="label"
+                    value={pm.label}
+                    onChange={(e) => {
+                      const next = [...draft.params];
+                      next[idx] = { ...pm, label: e.target.value };
+                      setDraft({ ...draft, params: next });
+                    }}
+                  />
+                  <select
+                    className="field"
+                    style={{ fontSize: 11 }}
+                    value={pm.type}
+                    onChange={(e) => {
+                      const t = e.target.value as PluginParamDef["type"];
+                      const def = t === "boolean" ? false : t === "color" ? "#f2662e" : t === "select" ? "a" : 1;
+                      const next = [...draft.params];
+                      next[idx] = {
+                        ...pm,
+                        type: t,
+                        default: def,
+                        ...(t === "select" && !pm.options?.length ? { options: [{ value: "a", label: "Option A" }] } : {}),
+                      };
+                      setDraft({ ...draft, params: next });
+                    }}
+                  >
+                    <option value="number">number</option>
+                    <option value="boolean">boolean</option>
+                    <option value="color">color</option>
+                    <option value="select">select</option>
+                  </select>
+                  <input
+                    className="field mono"
+                    style={{ fontSize: 11 }}
+                    placeholder="default"
+                    value={String(pm.default)}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      const def = pm.type === "number" ? (Number(raw) || 0) : pm.type === "boolean" ? raw === "true" : raw;
+                      const next = [...draft.params];
+                      next[idx] = { ...pm, default: def };
+                      setDraft({ ...draft, params: next });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn sm danger"
+                    title="Remove parameter"
+                    onClick={() => setDraft({ ...draft, params: draft.params.filter((_, i) => i !== idx) })}
+                  >
+                    <Trash2 size={12} strokeWidth={1.5} />
+                  </button>
+                </div>
+              ))}
             </div>
 
             <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 210px", gap: 12, alignItems: "start" }}>

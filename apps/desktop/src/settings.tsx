@@ -47,6 +47,7 @@ export function Settings() {
   const [err, setErr] = useState("");
   const [info, setInfo] = useState<McpInfo | null>(null);
   const [rotating, setRotating] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState<ClientTab>("claude");
 
   useEffect(() => {
@@ -59,13 +60,17 @@ export function Settings() {
   const close = () => set({ settingsOpen: false });
 
   const saveKey = async () => {
+    if (saving || !key.trim()) return;
     setErr("");
+    setSaving(true);
     try {
       await keySet(key);
       setKey("");
       await refreshKeyAndModels();
     } catch (e) {
       setErr(String(e));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -238,8 +243,8 @@ export function Settings() {
                 onChange={(e) => setKey(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && void saveKey()}
               />
-              <button className="btn primary" disabled={!key.trim()} onClick={() => void saveKey()}>
-                Save
+              <button className="btn primary" disabled={saving || !key.trim()} onClick={() => void saveKey()}>
+                {saving ? "Saving…" : "Save"}
               </button>
             </div>
           )}

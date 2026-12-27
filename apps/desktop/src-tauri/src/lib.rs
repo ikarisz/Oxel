@@ -59,6 +59,13 @@ pub fn run() {
             files::save_user_brush,
             files::read_user_brush,
             files::delete_user_brush,
+            files::vault_put_blob,
+            files::vault_get_blob,
+            files::vault_delete_blob,
+            files::vault_read_index,
+            files::vault_write_index,
+            files::scan_local_assets,
+            files::read_local_asset,
             // Keychain & BYOK secrets
             secrets::key_status,
             secrets::key_info,
