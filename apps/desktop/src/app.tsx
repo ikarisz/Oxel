@@ -13,9 +13,11 @@ import {
   PanelRight,
   Plus,
   Puzzle,
+  Redo2,
   Save,
   Settings2,
   Sun,
+  Undo2,
   Volume2,
   X,
 } from "lucide-react";
@@ -410,19 +412,20 @@ export function App() {
       const ses = s.session;
       if (!ses) return;
 
-      if (cmd && k === "s") return e.preventDefault(), void save(e.shiftKey);
-      if (cmd && k === "e") return e.preventDefault(), s.set({ exportModalOpen: true });
-      if (cmd && k === "z") return e.preventDefault(), void (e.shiftKey ? ses.redo() : ses.undo());
-      if (cmd && k === "y") return e.preventDefault(), void ses.redo();
+      const code = e.code;
+      if (cmd && (k === "s" || code === "KeyS")) return e.preventDefault(), void save(e.shiftKey);
+      if (cmd && (k === "e" || code === "KeyE")) return e.preventDefault(), s.set({ exportModalOpen: true });
+      if (cmd && (k === "z" || code === "KeyZ")) return e.preventDefault(), void (e.shiftKey ? ses.redo() : ses.undo());
+      if (cmd && (k === "y" || code === "KeyY")) return e.preventDefault(), void ses.redo();
 
-      if (cmd && k === "a" && ses.doc.sprite) {
+      if (cmd && (k === "a" || code === "KeyA") && ses.doc.sprite) {
         e.preventDefault();
         const sp = ses.doc.sprite;
         const mask = new Uint8Array(sp.width * sp.height).fill(1);
         s.set({ selection: { mask, width: sp.width, height: sp.height, bounds: { x: 0, y: 0, w: sp.width, h: sp.height } } });
         return;
       }
-      if (cmd && k === "d") {
+      if (cmd && (k === "d" || code === "KeyD")) {
         e.preventDefault();
         s.clearSelection();
         return;
@@ -751,6 +754,22 @@ export function App() {
           {session && activeTabKind === "pixel" && (
             <>
               <span className="vsep" />
+              <button
+                className="icon-btn"
+                title={`Undo  ${mod}Z`}
+                disabled={!session.canUndo}
+                onClick={() => session.undo()}
+              >
+                <Undo2 size={15} strokeWidth={1.5} />
+              </button>
+              <button
+                className="icon-btn"
+                title={`Redo  ${mod}Y`}
+                disabled={!session.canRedo}
+                onClick={() => session.redo()}
+              >
+                <Redo2 size={15} strokeWidth={1.5} />
+              </button>
               {sprite && (
                 <button className="icon-btn" title="Resize canvas" onClick={() => set({ resizeOpen: true })}>
                   <Maximize2 size={15} strokeWidth={1.5} />
